@@ -2,6 +2,14 @@
   "name": "gis-typescript",
   "version": "0.1.0",
   "description": "Vector GIS for TypeScript with spatial joins, planar topology, WGS84 measurements and coordinate transformations.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/gis-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/gis-typescript",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/gis-typescript/issues"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
