@@ -1,0 +1,77 @@
+{
+  "name": "gis-typescript",
+  "version": "0.1.0",
+  "description": "Vector GIS for TypeScript with spatial joins, planar topology, WGS84 measurements and coordinate transformations.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "keywords": [
+    "gis",
+    "geojson",
+    "spatial-index",
+    "geodesy",
+    "wkt",
+    "wkb",
+    "typescript"
+  ],
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
+    "./package.json": "./package.json",
+    "./geopackage": {
+      "types": "./dist/geopackage.d.ts",
+      "default": "./dist/geopackage.js"
+    }
+  },
+  "bin": {
+    "gis-ts": "dist/cli.js",
+    "gis-typescript": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "FEATURES.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:package": "node scripts/package.mjs",
+    "test:reference": "npm run build && node scripts/reference.mjs",
+    "bench": "npm run build && node scripts/benchmark.mjs",
+    "demo": "npm run build && node examples/berlin.mjs",
+    "format": "prettier --write src test scripts examples package.json tsconfig.json README.md FEATURES.md",
+    "format:check": "prettier --check src test scripts examples package.json tsconfig.json README.md FEATURES.md",
+    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && npm run build"
+  },
+  "dependencies": {
+    "csv-parse": ">=5",
+    "csv-stringify": ">=6",
+    "geographiclib-geodesic": ">=2.1",
+    "jsts": ">=2.12",
+    "proj4": ">=2.12"
+  },
+  "devDependencies": {
+    "@types/node": ">=22",
+    "prettier": ">=3",
+    "typescript": ">=5.9"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "semi": false,
+    "printWidth": 110
+  }
+}

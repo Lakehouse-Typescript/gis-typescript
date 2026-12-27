@@ -1,0 +1,98 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, readdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { execFileSync } from 'node:child_process'
+import { listGeoPackageLayers, readGeoPackage, writeGeoPackage } from 'gis-typescript/geopackage'
+import { feature, featureCollection, point, geometryCollection, envelope } from 'gis-typescript'
+
+function temp(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'gis-gpkg-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return { dir, path: join(dir, 'test.gpkg') }
+}
+test('multiple feature layers retain identifiers, CRS, null, empty and XYZ geometries', (t) => {
+  const { path } = temp(t)
+  const data = featureCollection([
+    feature(point([0, 2, 0]), { name: '竹', active: true, height: 1, 'tag "two"': null }, 0),
+    feature(geometryCollection([]), { name: 'empty', active: false, height: 1.25, 'tag "two"': 'test' }, 1),
+    feature(null, { name: 'null', active: null, height: null, 'tag "two"': null }, 4),
+  ])
+  writeGeoPackage(path, [
+    { name: '03 "sites"', data },
+    { name: 'roads', data: envelope([1e6, 2e6, 3e6, 4e6]), srsId: 3857 },
+  ])
+  const list = listGeoPackageLayers(path)
+  assert.deepEqual(
+    list.map((l) => [l.name, l.type, l.srsId]),
+    [
+      ['03 "sites"', 'GEOMETRY', 4326],
+      ['roads', 'POLYGON', 3857],
+    ],
+  )
+  assert.throws(() => readGeoPackage(path), /select/)
+  assert.throws(() => readGeoPackage(path, 'missing'), /select/)
+  assert.deepEqual(readGeoPackage(path, '03 "sites"').data, data)
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10400)
+    assert.deepEqual(
+      { ...db.prepare("SELECT min_x,min_y,max_x,max_y FROM gpkg_contents WHERE table_name='roads'").get() },
+      { min_x: 1e6, min_y: 2e6, max_x: 3e6, max_y: 4e6 },
+    )
+  } finally {
+    db.close()
+  }
+})
+test('failure in a later layer leaves the directory unchanged and existing files survive', (t) => {
+  const { path, dir } = temp(t)
+  const layer = { name: 'sites', data: point([2, 3]) }
+  for (const bad of [
+    { name: 'sites', data: point([0, 1]) },
+    { name: 'gpkg_foo', data: layer.data },
+    { name: 'attrs', data: feature(layer.data, { geom: 'value' }) },
+    { name: 'ids', data: feature(layer.data, {}, 'text') },
+    { name: 'attrs', data: feature(layer.data, { list: [1] }) },
+    { name: 'coords', data: point([190, 90]) },
+    { name: 'crs', data: point([1, 2]), srsId: 9876 },
+  ]) {
+    assert.throws(() => writeGeoPackage(path, [layer, bad]))
+    assert.deepEqual(readdirSync(dir), [])
+  }
+  writeFileSync(path, 'original')
+  assert.throws(() => writeGeoPackage(path, [layer]), /EEXIST/)
+  assert.equal(readFileSync(path, 'utf8'), 'original')
+  assert.deepEqual(readdirSync(dir), ['test.gpkg'])
+})
+test('automatic IDs skip assigned keys and corrupted geometry flags raise an error', (t) => {
+  const { path } = temp(t)
+  const data = featureCollection([feature(point([1, 1])), feature(null, {}, 1)])
+  writeGeoPackage(path, [{ name: 'places', data }])
+  assert.deepEqual(
+    readGeoPackage(path).data.features.map((f) => f.id),
+    [1, 2],
+  )
+  const db = new DatabaseSync(path)
+  try {
+    const bytes = db.prepare('SELECT geom FROM places WHERE fid=2').get().geom
+    bytes[3] = 255
+    db.prepare('UPDATE places SET geom=? WHERE fid=2').run(bytes)
+  } finally {
+    db.close()
+  }
+  assert.throws(() => readGeoPackage(path), /flags/)
+})
+test('CLI carries the source SRID through a GeoPackage and projects back to WGS84', (t) => {
+  const { path } = temp(t)
+  const run = (args, input) =>
+    execFileSync(process.execPath, ['--no-warnings', 'dist/cli.js', ...args], { input, encoding: 'utf8' })
+  run(['project', '--to', '32633', '-o', path, '--layer', 'stations', '-i', 'wkt'], 'POINT (13 52)')
+  assert.equal(readGeoPackage(path).srsId, 32633)
+  const fc = JSON.parse(run(['project', path, '--layer', 'stations', '--to', '4326']))
+  const [x, y] = fc.features[0].geometry.coordinates
+  assert.ok(Math.abs(x - 13) < 1e-8 && Math.abs(y - 52) < 1e-8)
+})

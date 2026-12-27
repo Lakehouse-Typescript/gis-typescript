@@ -1,0 +1,223 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as g from 'gis-typescript'
+
+const xy = g.point([1, -2])
+const xyz = g.point([1, -2, 0])
+const line = g.lineString([
+  [1, 2],
+  [3, 4],
+])
+const rect = g.envelope([0, 0, 10, 10])
+const ring = g.polygon([rect.coordinates[0], g.envelope([2, 2, 8, 8]).coordinates[0].reverse()])
+const multi = g.multiPolygon([ring.coordinates, g.envelope([4, 4, 5, 5]).coordinates])
+const lines = g.multiLineString([
+  line.coordinates,
+  [
+    [6, 2],
+    [9, 4],
+    [10, 5],
+  ],
+])
+const points = g.multiPoint([
+  [1, 2],
+  [3, 4],
+])
+const samples = [
+  xy,
+  xyz,
+  line,
+  rect,
+  ring,
+  multi,
+  lines,
+  points,
+  g.geometryCollection([xy, xyz, g.geometryCollection([multi])]),
+  g.geometryCollection([]),
+  g.multiPoint([]),
+  g.multiPolygon([]),
+  g.multiLineString([]),
+]
+test('WKT and EWKT retain dimensions, collections, optional SRIDs and both MultiPoint spellings', () => {
+  for (const geometry of samples) {
+    assert.deepEqual(g.fromWKT(g.toWKT(geometry)), geometry)
+    assert.deepEqual(g.readWKT(g.toWKT(geometry, { srid: 4326 })), { geometry, srid: 4326 })
+  }
+  assert.deepEqual(g.fromWKT('  point ( .1e+1 -2.0 )\n'), xy)
+  assert.deepEqual(g.fromWKT('multipoINT(1 2,3 4)'), points)
+  assert.deepEqual(g.fromWKT('GEOMETRYCOLLECTION Z (POINT(1 -2 0))'), g.geometryCollection([xyz]))
+  assert.deepEqual(g.fromWKT('POINT EMPTY'), g.geometryCollection([]))
+  assert.deepEqual(g.readWKT('SRID=0;point(1 -2)'), { geometry: xy, srid: 0 })
+})
+test('WKT consumes all input and rejects unsupported or inconsistent dimensions', () => {
+  for (const text of [
+    '',
+    'POINT',
+    'POINT (1 2 3 4)',
+    'point (0 NaN)',
+    'point (0 1e400)',
+    'POINT M (1 2 3)',
+    'POINT Z (1 2)',
+    'POINT (1-2)',
+    'point (1 2) xyz',
+    'LINESTRING(0 0)',
+    'CIRCLE EMPTY',
+    'POINT(1 2);',
+    'SRID=-1;POINT EMPTY',
+    'POLYGON ((1 2,2 3,3 4,4 4))',
+  ])
+    assert.throws(() => g.fromWKT(text), undefined, text)
+  assert.throws(
+    () => g.fromWKT('GEOMETRYCOLLECTION ('.repeat(67) + 'POINT (1 2)' + ')'.repeat(67)),
+    /nesting/,
+  )
+})
+test('binary round trips both byte orders, nested geometries, embedded views, ISO Z and PostGIS Z', () => {
+  for (const geometry of samples) {
+    for (const littleEndian of [false, true])
+      for (const opts of [{}, { extended: true }, { srid: 4326 }]) {
+        const bytes = g.toWKB(geometry, { littleEndian, ...opts })
+        const framed = Buffer.concat([Buffer.of(1, 2), bytes, Buffer.of(3)])
+        const record = g.readWKB(framed.subarray(2, -1))
+        assert.deepEqual(record.geometry, geometry)
+        assert.equal(record.srid, opts.srid)
+        assert.deepEqual(g.fromWKB('\\x' + g.toHex(bytes)), geometry)
+      }
+  }
+  assert.equal(g.toHex(g.toWKB(g.point([1, 2]))), '0101000000000000000000f03f0000000000000040')
+  assert.equal(g.toHex(g.toWKB(xyz, { srid: 4326 })).slice(0, 18), '01010000a0e6100000')
+  assert.deepEqual(g.fromWKB('0101000000000000000000f87f000000000000f87f'), g.geometryCollection([]))
+  const combined = g.toWKB(g.geometryCollection([xy]))
+  combined.set(g.toWKB(xy, { littleEndian: false }), 9)
+  assert.deepEqual(g.fromWKB(combined), g.geometryCollection([xy]))
+})
+test('truncation, impossible counts and invalid nested types fail before allocation', () => {
+  const bytes = g.toWKB(multi)
+  for (let i = 0; i < bytes.length; i++) assert.throws(() => g.readWKB(bytes.subarray(0, i)), g.GisError)
+  for (const hex of [
+    'a',
+    'z0',
+    '0102000000ffffffff',
+    '0101000040',
+    '0100000000',
+    '0201000000',
+    '01010000a0',
+    '0100000020',
+  ])
+    assert.throws(() => g.fromWKB(hex), g.GisError)
+  assert.throws(() => g.toWKB(xy, { srid: -1 }))
+  assert.throws(() => g.readWKB(new Uint8Array([...bytes, 1])), /trailing/)
+  bytes[10] = 2
+  assert.throws(() => g.readWKB(bytes), /inconsistent/)
+})
+test('CSV handles quoting, embedded newlines, empty coordinates, Unicode and string identifiers', () => {
+  const csv = '\uFEFFx,y,name,code\r\n1,2,"東京, ""駅""",003\r\n,,"two\nlines",9\r\n'
+  const fc = g.fromCSV(csv, { x: 'x', y: 'y' })
+  assert.deepEqual(fc.features[0], g.feature(g.point([1, 2]), { name: '東京, "駅"', code: '003' }))
+  assert.deepEqual(fc.features[1], g.feature(null, { name: 'two\nlines', code: '9' }))
+  assert.deepEqual(g.fromCSV(g.toCSV(fc)), fc)
+  assert.deepEqual(
+    g.fromCSV(g.toCSV(g.feature(ring, { s: 'ok' }), { wkt: 'geom' }), { wkt: 'geom' }).features[0].geometry,
+    ring,
+  )
+  assert.deepEqual(
+    g.fromCSV('longitude,latitude,h\n1,2,3', { z: 'h' }).features[0].geometry,
+    g.point([1, 2, 3]),
+  )
+  for (const text of [
+    '',
+    'x,y\n1,2',
+    'longitude,longitude\n1,2',
+    'longitude,latitude\n1,',
+    'longitude,latitude\nfoo,1',
+    'longitude,latitude\n1,2,3',
+  ])
+    assert.throws(() => g.fromCSV(text))
+  assert.throws(() => g.toCSV(ring))
+  assert.throws(() => g.toCSV(g.feature(xy, { longitude: 3 })))
+  assert.throws(() => g.toCSV(g.feature(xy, { nested: { k: 2 } })))
+})
+test('sequence reader handles split UTF-8, CRLF, blank lines and pretty printed records', async () => {
+  const a = g.feature(xy, { name: '東京 🌍' }, 0),
+    b = g.feature(null, null)
+  for (const format of ['ndjson', 'geojsonseq']) {
+    const records = await Array.fromAsync(g.writeFeatures([a, b], format))
+    const text =
+      format === 'ndjson'
+        ? records.join('\n').trimEnd().replaceAll('\n', '\r\n')
+        : '\x1e' + JSON.stringify(a, null, 2) + '\n' + records[1]
+    const bytes = Array.from(new TextEncoder().encode(text), (n) => Uint8Array.of(n))
+    assert.deepEqual(await Array.fromAsync(g.readFeatures(bytes, { format })), [a, b])
+  }
+  assert.deepEqual(await Array.fromAsync(g.readFeatures([JSON.stringify(g.featureCollection([a, b]))])), [
+    a,
+    b,
+  ])
+  await assert.rejects(Array.fromAsync(g.readFeatures(['\n{}'])), /record 2/)
+  await assert.rejects(Array.fromAsync(g.readFeatures(['{}'], { format: 'geojsonseq' })), /separator/)
+  await assert.rejects(Array.fromAsync(g.readFeatures(['1234'], { maxRecordLength: 3 })), /too long/)
+  await assert.rejects(Array.fromAsync(g.readFeatures([Uint8Array.of(0xc2)])), /encoded data/)
+})
+test('Shapefile families, attributes, islands and null shapes interoperate without mutating input', () => {
+  for (const shape of [xy, points, line, lines, rect, ring, multi]) {
+    const rows = g.featureCollection([
+      g.feature(shape, { n: 12.25, ok: true, city: 'Łódź' }, 0),
+      g.feature(null, { n: null, ok: null, city: '' }, 1),
+    ])
+    const copy = structuredClone(rows)
+    const files = g.writeShapefile(rows)
+    assert.deepEqual(g.readShapefile(files), rows)
+    assert.deepEqual(rows, copy)
+    assert.equal(g.readShapefile({ shp: files.shp }).features.length, 2)
+  }
+  for (const fc of [g.featureCollection([]), g.featureCollection([g.feature(null, {}, 0)])])
+    assert.deepEqual(g.readShapefile(g.writeShapefile(fc)), fc)
+})
+test('deleted DBF rows maintain alignment, prototype-looking attribute names stay data', () => {
+  const rows = g.featureCollection([g.feature(xy, { constructor: 1 }), g.feature(xy, { constructor: 2 })])
+  assert.throws(() => g.writeShapefile(rows), /identifiers/)
+  const f = g.writeShapefile(
+    g.featureCollection([g.feature(xy, { ['__proto__']: 'safe' }), g.feature(xy, { ['__proto__']: 'two' })]),
+  )
+  const view = new DataView(f.dbf.buffer)
+  f.dbf[view.getUint16(8, true)] = 42
+  const output = g.readShapefile(f)
+  assert.equal(output.features.length, 1)
+  assert.equal(output.features[0].id, 1)
+  assert.equal(output.features[0].properties.__proto__, 'two')
+})
+test('Shapefile writer rejects lossy coercions and reader detects damaged sidecars', () => {
+  for (const data of [
+    g.featureCollection([g.feature(xy), g.feature(xyz)]),
+    g.geometryCollection([line]),
+    g.featureCollection([g.feature(line), g.feature(xy)]),
+    g.feature(xy, { n: 1 / 3 }),
+    g.feature(xy, { label: 'a'.repeat(255) }),
+    g.feature(xy, { a: [], b: 1 }),
+    g.feature(xy, { v: 1, V: 2 }),
+  ])
+    assert.throws(() => g.writeShapefile(data))
+  const files = g.writeShapefile(g.featureCollection([g.feature(ring, { name: 'a' })]))
+  for (const key of ['shp', 'shx', 'dbf'])
+    assert.throws(() => g.readShapefile({ ...files, [key]: files[key].subarray(0, 9) }))
+  files.shx[103] = 0
+  assert.throws(() => g.readShapefile(files), /index/)
+  files.shp[152] = 0xff
+  assert.throws(() => g.readShapefile({ shp: files.shp }), /offset/)
+})
+
+test('Shapefile XYZ output records elevations and CRS alongside every supported family', () => {
+  for (const shape of [xy, points, line, lines, rect, ring, multi]) {
+    const data = g.mapPositions(shape, ([x, y]) => [x, y, x - y])
+    const files = g.writeShapefile(data, { srsId: 32633 })
+    assert.match(files.prj, /UTM zone 33N/)
+    assert.deepEqual(g.readShapefile(files).features[0].geometry, data)
+    for (const b of [files.shp, files.shx]) {
+      const view = new DataView(b.buffer)
+      const values = Array.from(g.positions(data), (p) => p[2])
+      assert.equal(view.getFloat64(68, true), Math.min(...values))
+      assert.equal(view.getFloat64(76, true), Math.max(...values))
+    }
+  }
+  assert.throws(() => g.writeShapefile(xy, { srsId: 999999 }), /definition/)
+})
