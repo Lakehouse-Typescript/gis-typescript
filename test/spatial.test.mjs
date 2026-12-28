@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SpatialIndex, spatialJoin, joinRows } from '../dist/spatial.js'
 import {
+  bbox,
   point,
   lineString,
   polygon,
@@ -90,6 +91,28 @@ test('nearest ranks exact geometry distances and resolves ties by input order', 
     new SpatialIndex(Array.from({ length: 100 }, () => f(0, 10))).nearest(q, { k: 3 }).map((h) => h.index),
     [0, 1, 2],
   )
+})
+test('point layers use XY coordinates and resolve equal distances across branches', () => {
+  const q = feature(point([0, 0, 1000]))
+  q.bbox = q.geometry.bbox = [30, 30, 40, 40]
+  assert.deepEqual(bbox(q), [0, 0, 0, 0])
+  assert.deepEqual(bbox(q.geometry), [0, 0, 0, 0])
+  const sites = [feature(null), feature(point([300, 400, -1000])), feature(geometryCollection([]))]
+  for (let i = 0; i < 320; i++) sites.push(f(i % 2 ? 500 + i : -500 - i, 0, i))
+  const index = new SpatialIndex(sites)
+  assert.deepEqual(index.nearest(q, { maxDistance: 499 }), [])
+  const [hit] = index.nearest(q, { maxDistance: 500 })
+  assert.equal(hit.index, 1)
+  assert.equal(hit.distance, 500)
+  hit.feature.geometry.coordinates[0] = 999
+  assert.deepEqual(
+    index.nearest(q, { k: 3, maxDistance: 500 }).map((h) => h.index),
+    [1, 3],
+  )
+  for (const x of [Number.MIN_VALUE, 1e-200, 1e200, Number.MAX_VALUE]) {
+    const tree = new SpatialIndex([f(x, 0), f(-x, 0)])
+    assert.equal(tree.nearest(q, { maxDistance: x })[0].distance, x)
+  }
 })
 test('left, inner, nearest and radius joins preserve cardinality and both property sets', () => {
   const left = featureCollection([f(0, 1, 0), f(10, 1, 1), f(20, 2, 2), feature(null, null, 3)])

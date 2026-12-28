@@ -174,6 +174,19 @@ test('projected coordinates use XY order, preserve elevation and implement all U
   assert.throws(() => g.projection(4326, 3857)([0, 90]))
   assert.throws(() => g.projection(999999, 4326), /projection/)
 })
+test('projected dateline vertices round-trip to valid WGS84 positions including elevation', () => {
+  for (const source of [3857, 32601, 32660]) {
+    for (const lon of [-180, 180]) {
+      const original = [lon, 0, 12]
+      const projected = g.projection(4326, source)(original)
+      const restored = g.projection(source, 'CRS:84')(projected)
+      near(g.distance(original, restored), 0)
+      assert.equal(restored[2], 12)
+      if (source === 3857) assert.equal(restored[0], lon)
+    }
+  }
+  assert.throws(() => g.projection(3857, 4326)([2e8, 0]), /out of range/)
+})
 test('tile edges clamp at the poles and world longitude edges', () => {
   assert.deepEqual(g.tileAt([180, -90], 2), { x: 3, y: 3, z: 2 })
   assert.deepEqual(g.tileAt([-180, 90], 2), { x: 0, y: 0, z: 2 })

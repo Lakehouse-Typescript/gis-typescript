@@ -19,6 +19,7 @@ try {
     'dist/cli.js',
     'dist/geopackage.js',
     'README.md',
+    'GUIDE.md',
     'FEATURES.md',
     'LICENSE',
     'examples/berlin.mjs',
@@ -26,7 +27,7 @@ try {
     assert(entries.includes('package/' + entry), entry)
   assert(
     entries.every((path) =>
-      /^package\/(dist\/|examples\/|package.json|README.md|LICENSE|FEATURES.md)/.test(path),
+      /^package\/(dist\/|examples\/|package.json|README.md|GUIDE.md|LICENSE|FEATURES.md)/.test(path),
     ),
     'unexpected file in archive',
   )

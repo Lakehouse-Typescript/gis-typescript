@@ -1,10 +1,11 @@
-import { createReadStream } from 'node:fs'
-import { readFile, writeFile, unlink } from 'node:fs/promises'
-import { extname } from 'node:path'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { link, lstat, mkdtemp, readFile, rm, writeFile, unlink } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
 import { buffer } from 'node:stream/consumers'
+import { pipeline } from 'node:stream/promises'
 import { once } from 'node:events'
 import { asFeatures, featureCollection, geometryOf, GisError, parseGeoJSON } from './model.js'
-import type { GeoJSON } from './model.js'
+import type { Feature, GeoJSON } from './model.js'
 import { readShapefile, writeShapefile } from './shapefile.js'
 import { fromCSV, readFeatures, toCSV, writeFeatures } from './records.js'
 import type { CSVOptions } from './records.js'
@@ -22,7 +23,9 @@ export function detectFormat(path: string, explicit?: string): Format {
     throw new GisError('unknown format ' + name + ' (choose ' + formats.join(', ') + ')')
   return name as Format
 }
-export const stream = (path: string) => (path === '-' ? process.stdin : createReadStream(path))
+export async function* stream(path: string) {
+  yield* path === '-' ? process.stdin : createReadStream(path)
+}
 
 async function sidecar(path: string, ext: string) {
   const base = path.slice(0, -4)
@@ -85,6 +88,32 @@ export async function load(
 export async function stdout(data: Uint8Array | string) {
   if (!process.stdout.write(data)) await once(process.stdout, 'drain')
 }
+export async function saveRecords(
+  rows: AsyncIterable<Feature> | Iterable<Feature>,
+  path: string,
+  format: 'ndjson' | 'geojsonseq',
+) {
+  const records = writeFeatures(rows, format)
+  if (path === '-') {
+    for await (const record of records) await stdout(record)
+    return
+  }
+  // Fail before consuming a potentially unbounded stream. The final link still
+  // protects a destination created while the input is being processed.
+  const existing = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (existing) throw new GisError('EEXIST, output already exists: ' + path)
+  // A late parse or projection error must leave the requested path available for a retry.
+  const dir = await mkdtemp(join(dirname(path), '.gis-'))
+  const file = join(dir, 'records')
+  try {
+    await pipeline(records, createWriteStream(file, { flags: 'wx' }))
+    await link(file, path)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
 export async function save(
   data: Dataset,
   path: string,
@@ -123,13 +152,7 @@ export async function save(
     return
   }
   let payload: string | Uint8Array
-  if (format === 'ndjson' || format === 'geojsonseq') {
-    const records = writeFeatures(asFeatures(obj), format)
-    if (path === '-') {
-      for await (const record of records) await stdout(record)
-    } else await writeFile(path, records, { flag: 'wx' })
-    return
-  }
+  if (format === 'ndjson' || format === 'geojsonseq') return saveRecords(asFeatures(obj), path, format)
   if (format === 'geojson') payload = JSON.stringify(obj, null, pretty ? 2 : undefined) + '\n'
   else if (format === 'csv') payload = toCSV(obj, csv)
   else {

@@ -112,6 +112,7 @@ function radius(value: number): number {
 export class SpatialIndex<F extends Feature = Feature> {
   readonly #features: readonly F[]
   readonly #root: Node | undefined
+  readonly #points: boolean
   readonly #geographicPoints: boolean
   readonly size: number
   constructor(layer: Layer<F>) {
@@ -119,17 +120,17 @@ export class SpatialIndex<F extends Feature = Feature> {
     assertGeoJSON({ type: 'FeatureCollection', features })
     this.#features = structuredClone(features)
     const nodes: Node[] = []
+    let points = true,
+      geographic = true
     this.#features.forEach((f, index) => {
       const bounds = bbox(f)
-      if (bounds) nodes.push({ bounds, index })
+      if (!bounds) return
+      if (f.geometry?.type !== 'Point') points = false
+      if (Math.abs(bounds[0]) > 180 || Math.abs(bounds[1]) > 90) geographic = false
+      nodes.push({ bounds, index })
     })
-    this.#geographicPoints = nodes.every(
-      (node) =>
-        'index' in node &&
-        this.#features[node.index].geometry?.type === 'Point' &&
-        Math.abs(node.bounds[0]) <= 180 &&
-        Math.abs(node.bounds[1]) <= 90,
-    )
+    this.#points = points
+    this.#geographicPoints = points && geographic
     this.size = nodes.length
     this.#root = pack(nodes)
   }
@@ -198,6 +199,8 @@ export class SpatialIndex<F extends Feature = Feature> {
       origin = geometry.coordinates
     }
     if (!this.#root) return []
+    const planarPoints = !origin && this.#points && geometry.type === 'Point'
+    let closest = -1
     const queue = new MinQueue()
     const results: { index: number; distance: number }[] = []
     queue.add({ node: this.#root, distance: 0, exact: false })
@@ -207,7 +210,16 @@ export class SpatialIndex<F extends Feature = Feature> {
       if ('children' in node) {
         for (const child of node.children) {
           const d = origin ? geographicLowerBound(origin, child.bounds) : boxDistance(child.bounds, b)
-          if (d <= limit) queue.add({ node: child, distance: d, exact: false })
+          if (!(d <= limit)) continue
+          // Point envelopes already give the exact planar distance. A single nearest
+          // neighbor can tighten the bound immediately without queueing every leaf.
+          const exactPoint = planarPoints && 'index' in child
+          if (exactPoint && k === 1) {
+            if (d < limit || closest < 0 || child.index < closest) {
+              closest = child.index
+              limit = d
+            }
+          } else queue.add({ node: child, distance: d, exact: exactPoint })
         }
       } else if (!exact) {
         const candidate = this.#features[node.index]
@@ -221,6 +233,7 @@ export class SpatialIndex<F extends Feature = Feature> {
         if (results.length === k) limit = distance
       }
     }
+    if (closest >= 0) return [{ ...this.#hit(closest), distance: limit }]
     return results
       .sort((a, b) => a.distance - b.distance || a.index - b.index)
       .slice(0, k)

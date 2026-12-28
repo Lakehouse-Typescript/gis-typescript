@@ -315,6 +315,11 @@ export function* positions(obj: GeoJSON): Generator<Position> {
   }
 }
 export function bbox(obj: GeoJSON): BBox | null {
+  const geometry = obj.type === 'Feature' ? obj.geometry : obj
+  if (geometry?.type === 'Point') {
+    const [x, y] = geometry.coordinates
+    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y, x, y]
+  }
   let minX = Infinity,
     minY = Infinity,
     maxX = -Infinity,

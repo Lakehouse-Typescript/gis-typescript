@@ -96,3 +96,31 @@ test('CLI carries the source SRID through a GeoPackage and projects back to WGS8
   const [x, y] = fc.features[0].geometry.coordinates
   assert.ok(Math.abs(x - 13) < 1e-8 && Math.abs(y - 52) < 1e-8)
 })
+
+test('geographic distance joins transform each layer independently and keep the source coordinates', (t) => {
+  const { path } = temp(t)
+  const left = feature(point([0, 0, 12]), { name: 'start' }, 42)
+  writeGeoPackage(path, [
+    { name: 'sites', srsId: 3857, data: featureCollection([left, feature(null, {}, 43)]) },
+    { name: 'targets', srsId: 32631, data: feature(point([500000, 0]), { name: 'east' }, 7) },
+  ])
+  const run = (args, input) =>
+    execFileSync(process.execPath, ['--no-warnings', 'dist/cli.js', 'join', ...args], {
+      input,
+      encoding: 'utf8',
+    })
+  const layers = [path, path, '--layer', 'sites', '--right-layer', 'targets', '--geographic', '--how', 'left']
+  const [hit, empty] = JSON.parse(run([...layers, '--predicate', 'nearest'])).features
+  assert.deepEqual(hit.geometry, left.geometry)
+  assert.equal(hit.id, 42)
+  assert.equal(hit.properties.rightId, 7)
+  assert.ok(Math.abs(hit.properties.distance - 333958.47238) < 0.00001)
+  assert.equal(empty.properties.rightIndex, null)
+  const radius = ['--predicate', 'withinDistance', '--max-distance', '10']
+  assert.equal(JSON.parse(run([...layers, ...radius])).features[0].properties.rightIndex, null)
+  const streamed = run(
+    ['-', path, '-i', 'geojsonseq', '-f', 'ndjson', '--right-layer', 'targets', '--geographic', ...radius],
+    '\x1e' + JSON.stringify(point([3, 0])) + '\n',
+  )
+  assert.ok(JSON.parse(streamed).properties.distance < 1e-6)
+})

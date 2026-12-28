@@ -16,6 +16,7 @@ import {
 } from './model.js'
 import type { Feature, GeoJSON, Geometry, ShapeInput } from './model.js'
 import { area, inverse, length, planarArea, planarLength, projection, reproject } from './geodesy.js'
+import type { CRS } from './geodesy.js'
 import {
   buffer,
   centroid,
@@ -32,17 +33,18 @@ import {
   validityProblem,
 } from './topology.js'
 import type { Predicate } from './topology.js'
-import { spatialJoin } from './spatial.js'
+import { joinRows, SpatialIndex } from './spatial.js'
 import type { JoinOptions } from './spatial.js'
-import { readFeatures, writeFeatures } from './records.js'
-import { detectFormat, load, save, stdout, stream } from './cli-io.js'
+import { readFeatures } from './records.js'
+import { detectFormat, load, save, saveRecords, stdout, stream } from './cli-io.js'
+import type { Dataset } from './cli-io.js'
 
 const help = `gis-ts <command> [input] [second input] [options]
 
 Read stdin with - or an omitted input. Write stdout by default.
   info                         Count features, geometry types and vertices
   validate [--geographic]      Check structure, topology and optional WGS84 ranges
-  measure [--planar]           Area and boundary length, WGS84 by default
+  measure [--planar]           Area and boundary length, transforming tagged inputs to WGS84 by default
   distance lon,lat lon,lat     WGS84 distance and bearings
   convert [--rewind]           Convert data and optionally orient polygon rings
   project --to CRS [--from CRS]  Transform XY, default source is SRID or EPSG:4326
@@ -64,9 +66,11 @@ File options
   --x NAME --y NAME [--z NAME]  CSV columns, default longitude and latitude
   --wkt NAME                    CSV column with WKT geometry
   --layer NAME                  Select or name a GeoPackage feature layer
+  --right-layer NAME            Select a layer from the second GeoPackage
   --pretty                      Indent JSON output
 
-Use convert or project from ndjson/geojsonseq to ndjson/geojsonseq on stdout for streaming.
+Use convert, project or join from ndjson/geojsonseq to ndjson/geojsonseq for streaming.
+Join indexes the right layer and streams the left rows.
 `
 const text = { type: 'string' } as const,
   flag = { type: 'boolean' } as const
@@ -104,6 +108,7 @@ function parseCommand() {
       z: text,
       wkt: text,
       layer: text,
+      'right-layer': text,
       from: text,
       to: text,
       radius: text,
@@ -141,6 +146,16 @@ function single(obj: GeoJSON): ShapeInput {
   if (obj.type === 'FeatureCollection') throw new GisError('expected a single geometry or feature')
   return obj
 }
+function sourceCRS({ srid, definition }: Dataset): CRS {
+  if (srid !== undefined && srid <= 0)
+    throw new GisError('undefined source CRS, use project --from with a known coordinate system')
+  if (srid !== undefined && definitionFor(srid)) return srid
+  return definition ?? srid ?? 4326
+}
+function geographicGeometry(input: Dataset): GeoJSON {
+  const crs = sourceCRS(input)
+  return crs === 4326 ? input.geometry : reproject(input.geometry, crs, 4326)
+}
 function mapShape(input: GeoJSON, fn: (g: Geometry) => Geometry): GeoJSON {
   function transform(row: Feature): Feature {
     const result = { ...row, geometry: row.geometry && fn(row.geometry) }
@@ -163,14 +178,60 @@ function joinOptions(): JoinOptions {
   if (v.geographic && predicate !== 'nearest' && predicate !== 'withinDistance')
     throw new GisError('--geographic requires a distance predicate')
   const maxDistance = v['max-distance'] === undefined ? undefined : numeric(v['max-distance'], 'max-distance')
+  if (maxDistance !== undefined && maxDistance < 0)
+    throw new GisError('expected a non-negative --max-distance')
   if (v.k !== undefined && predicate !== 'nearest') throw new GisError('--k requires nearest')
-  if (predicate === 'nearest')
-    return { predicate, how, metric, k: v.k === undefined ? 1 : numeric(v.k, 'k'), maxDistance }
-  if (predicate === 'withinDistance')
-    return { predicate, how, metric, maxDistance: numeric(v['max-distance'], 'max-distance') }
+  if (predicate === 'nearest') {
+    const k = v.k === undefined ? 1 : numeric(v.k, 'k')
+    if (!Number.isSafeInteger(k) || k < 1) throw new GisError('expected a positive integer --k')
+    return { predicate, how, metric, k, maxDistance }
+  }
+  if (predicate === 'withinDistance') {
+    if (maxDistance === undefined) throw new GisError('expected --max-distance')
+    return { predicate, how, metric, maxDistance }
+  }
   if (maxDistance !== undefined) throw new GisError('--max-distance requires a distance predicate')
   if (!predicates.includes(predicate as Predicate)) throw new GisError('unknown predicate ' + predicate)
   return { predicate: predicate as Predicate, how }
+}
+async function* joinedFeatures(
+  rows: AsyncIterable<Feature> | Iterable<Feature>,
+  rightLayer: Dataset,
+  options: JoinOptions,
+  leftCRS: CRS,
+) {
+  const geographic = 'metric' in options && options.metric === 'geodesic'
+  const targets = asFeatures(geographic ? geographicGeometry(rightLayer) : rightLayer.geometry)
+  if (geographic) {
+    for (const row of targets) {
+      if (row.geometry && row.geometry.type !== 'Point' && bbox(row))
+        throw new GisError('geodesic queries require WGS84 point layers')
+      assertGeoJSON(row, { geographic: true })
+    }
+  }
+  const index = new SpatialIndex(targets)
+  const project = geographic && leftCRS !== 4326 ? projection(leftCRS, 4326) : null
+  let leftIndex = 0
+  for await (const left of rows) {
+    // Only the search coordinates change. Preserve the input geometry, including Z, in the result.
+    const query = project ? mapPositions(left, project) : left
+    for (const { right, rightIndex, distance } of joinRows([query], index, options)) {
+      yield feature(
+        left.geometry,
+        {
+          left: left.properties,
+          right: right?.properties ?? null,
+          leftIndex,
+          rightIndex,
+          leftId: left.id,
+          rightId: right?.id,
+          distance,
+        },
+        left.id,
+      )
+    }
+    leftIndex++
+  }
 }
 const optionsByCommand: Record<string, string[]> = {
   info: [],
@@ -196,7 +257,9 @@ async function main() {
   if (!Object.hasOwn(optionsByCommand, command))
     throw new GisError('unknown command ' + command + ' (see --help)')
   const report = ['info', 'measure', 'validate', 'distance'].includes(command)
+  const binary = ['union', 'intersection', 'difference', 'xor', 'join'].includes(command)
   const allowed = ['pretty', ...optionsByCommand[command]]
+  if (binary) allowed.push('right-layer')
   if (command !== 'distance') allowed.push('input-format', 'x', 'y', 'z', 'wkt', 'layer')
   if (!report) allowed.push('output-format', 'output')
   for (const key of Object.keys(v))
@@ -206,7 +269,6 @@ async function main() {
     if (files.length !== 2) throw new GisError('expected two longitude,latitude pairs')
     return json(inverse(tuple(files[0]), tuple(files[1])))
   }
-  const binary = ['union', 'intersection', 'difference', 'xor', 'join'].includes(command)
   if (binary ? files.length !== 2 : files.length > 1)
     throw new GisError('expected ' + (binary ? 'two inputs' : 'one input'))
   if (files[0] === '-' && files[1] === '-') throw new GisError('only one input can read stdin')
@@ -214,20 +276,22 @@ async function main() {
     out = v.output ?? '-'
   const inputFormat = detectFormat(path, v['input-format']),
     outputFormat = detectFormat(out, v['output-format'])
+  if (v['right-layer'] !== undefined && detectFormat(files[1]) !== 'gpkg')
+    throw new GisError('--right-layer requires a GeoPackage as the second input')
+  const options = command === 'join' ? joinOptions() : null
   if (
-    (command === 'convert' || command === 'project') &&
-    out === '-' &&
+    (command === 'convert' || command === 'project' || command === 'join') &&
     (inputFormat === 'ndjson' || inputFormat === 'geojsonseq') &&
     (outputFormat === 'ndjson' || outputFormat === 'geojsonseq')
   ) {
+    const right = options && (await load(files[1], undefined, csv, v['right-layer']))
     const fn = command === 'project' ? projection(v.from ?? 4326, required(v.to, 'to')) : null
+    const rows = readFeatures(stream(path), { format: inputFormat })
     async function* transform() {
-      const format = inputFormat === 'ndjson' ? 'ndjson' : 'geojsonseq'
-      for await (const row of readFeatures(stream(path), { format }))
-        yield fn ? mapPositions(row, fn) : v.rewind ? rewind(row) : row
+      for await (const row of rows) yield fn ? mapPositions(row, fn) : v.rewind ? rewind(row) : row
     }
-    for await (const record of writeFeatures(transform(), outputFormat)) await stdout(record)
-    return
+    const output = options && right ? joinedFeatures(rows, right, options, 4326) : transform()
+    return saveRecords(output, out, outputFormat)
   }
   const input = await load(path, inputFormat, csv, v.layer)
   const obj = input.geometry
@@ -254,19 +318,17 @@ async function main() {
       if (problem) process.exitCode = 1
       return json({ valid: !problem, problem })
     }
-    case 'measure':
-      return json(
-        v.planar
-          ? { area: planarArea(obj), length: planarLength(obj) }
-          : { squareMetres: area(obj), metres: length(obj) },
-      )
+    case 'measure': {
+      if (v.planar) return json({ area: planarArea(obj), length: planarLength(obj) })
+      const geographic = geographicGeometry(input)
+      return json({ squareMetres: area(geographic), metres: length(geographic) })
+    }
     case 'convert':
       result = v.rewind ? rewind(obj) : obj
       break
     case 'project': {
       const target = required(v.to, 'to')
-      const known = srid !== undefined && definitionFor(srid)
-      result = reproject(obj, v.from ?? (known ? srid : definition) ?? srid ?? 4326, target)
+      result = reproject(obj, v.from ?? sourceCRS(input), target)
       definition = /^(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS)\s*\[/i.test(target) ? target : undefined
       srid = /^(EPSG:)?\d+$/i.test(target) ? Number(target.split(':').pop()) : undefined
       break
@@ -297,28 +359,14 @@ async function main() {
       result = dissolve(obj)
       break
     default: {
-      const right = await load(files[1], undefined, csv)
-      if (srid !== undefined && right.srid !== undefined && srid !== right.srid)
+      const right = await load(files[1], undefined, csv, v['right-layer'])
+      if (!v.geographic && srid !== undefined && right.srid !== undefined && srid !== right.srid)
         throw new GisError('project both inputs to the same CRS first')
-      if (command === 'join') {
-        const pairs = spatialJoin(asFeatures(obj), asFeatures(right.geometry), joinOptions())
-        result = featureCollection(
-          pairs.map(({ left, right, leftIndex, rightIndex, distance }) =>
-            feature(
-              left.geometry,
-              {
-                left: left.properties,
-                right: right?.properties ?? null,
-                leftIndex,
-                rightIndex,
-                leftId: left.id,
-                rightId: right?.id,
-                distance,
-              },
-              left.id,
-            ),
-          ),
-        )
+      if (options) {
+        const rows = joinedFeatures(asFeatures(obj), right, options, v.geographic ? sourceCRS(input) : 4326)
+        const features = []
+        for await (const row of rows) features.push(row)
+        result = featureCollection(features)
       } else {
         const ops: Record<string, typeof union> = {
           union,

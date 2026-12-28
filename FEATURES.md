@@ -31,6 +31,8 @@ Use `assertGeoJSON(value, { geographic: true })` to check WGS84 ranges at an inp
 
 [GeographicLib](https://github.com/geographiclib/geographiclib-js) supplies ellipsoidal calculations. Area uses the smaller side of each ring, subtracting holes by ring order. Length includes polygon boundaries and hole boundaries. Measurements use horizontal coordinates. A geodesic circle samples destinations at equal azimuth intervals. Split dateline-crossing geometries into local parts for planar operations.
 
+The CLI uses the source SRID or projection definition for `measure` and geographic distance joins. It transforms vertices to WGS84 for the calculation. Inputs such as plain GeoJSON use longitude and latitude by default. Use `measure --planar` for lengths and areas in the original coordinate units.
+
 ## Planar topology
 
 The predicate functions follow [Simple Features](https://www.ogc.org/standards/sfa/) semantics using [JSTS](https://github.com/bjornharrtell/jsts) and a point-in-polygon path with robust orientation tests.
@@ -53,6 +55,13 @@ The predicate functions follow [Simple Features](https://www.ogc.org/standards/s
 | `withinDistance(geometry, radius, metric)`      | Inclusive radius matches in source order                              |
 
 Planar distances are the default. For WGS84 points, `metric: 'geodesic'` selects ellipsoid distances in metres and accounts for longitude wrapping. `spatialJoin(left, right, options)` accepts a layer or an existing index on the right. `joinRows` yields one pair at a time from an iterable left side. Defaults are an inner join and `intersects`. For a radius join, choose `predicate: 'withinDistance'` and `maxDistance`. For nearest neighbors, choose `predicate: 'nearest'` and optionally `k`, which defaults to 1.
+
+Use `--layer` and `--right-layer` to select two GeoPackage layers. With `--geographic`, the point layers can use different projected coordinate systems. The result keeps the left geometry and elevation. For large surveys, stream NDJSON or GeoJSON sequences to a new file or standard output. The CLI indexes the right layer once and emits matches in left row order. File output becomes available when all records succeed.
+
+```sh
+gis-ts join survey.gpkg survey.gpkg --layer sites --right-layer wells --predicate nearest --geographic
+gis-ts join observations.ndjson zones.geojson --predicate coveredBy --how left -f ndjson
+```
 
 ## File exchange
 

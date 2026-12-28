@@ -33,7 +33,12 @@ export function projection(from: CRS, to: CRS): (p: Position) => Position {
       }
       const [x, y] = transform.forward([p[0], p[1]])
       const out = [x, y, ...p.slice(2)]
-      checkPosition(out, 'transformed position')
+      if (target === 'EPSG:4326') {
+        // Radians converted to degrees can land a few ulps beyond a geographic boundary.
+        if (Math.abs(x) > 180 && Math.abs(x) <= 180 + 1e-12) out[0] = Math.sign(x) * 180
+        if (Math.abs(y) > 90 && Math.abs(y) <= 90 + 1e-12) out[1] = Math.sign(y) * 90
+      }
+      checkPosition(out, 'transformed position', target === 'EPSG:4326')
       return out
     }
   } catch (cause) {

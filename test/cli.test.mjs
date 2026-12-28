@@ -108,3 +108,103 @@ test('projected Shapefiles carry their CRS to the next command', (t) => {
   assert.ok(Math.abs(x - 13) < 1e-8 && Math.abs(y - 52) < 1e-8)
   assert.equal(z, 0)
 })
+
+test('measure uses the source CRS for ellipsoid measurements and native units for planar work', () => {
+  const measure = ['measure', '-i', 'wkt']
+  const line = 'SRID=3857;LINESTRING(0 0,1 0)'
+  assert.ok(Math.abs(json(measure, line).metres - 1) < 1e-9)
+  const block = g.envelope([13, 52, 13.001, 52.001])
+  const projected = g.reproject(block, 4326, 3857)
+  const wkt = g.toWKT(projected, { srid: 3857 })
+  const { metres, squareMetres } = json(measure, wkt)
+  assert.ok(Math.abs(metres - g.length(block)) < 1e-6)
+  assert.ok(Math.abs(squareMetres - g.area(block)) < 0.001)
+  assert.deepEqual(json([...measure, '--planar'], wkt), {
+    length: g.planarLength(projected),
+    area: g.planarArea(projected),
+  })
+  assert.match(run(measure, 'SRID=0;LINESTRING(0 0,1 0)', 1).stderr, /project --from/)
+})
+
+test('streaming joins retain row numbers, multiple matches, unpaired rows and UTF-8 across formats', (t) => {
+  const path = temp(t)
+  const areas = g.featureCollection([
+    g.feature(g.envelope([0, 0, 3, 3]), {}, 5),
+    g.feature(g.envelope([1, 1, 4, 4]), {}, 8),
+  ])
+  writeFileSync(path('areas.geojson'), JSON.stringify(areas))
+  const data = [
+    g.feature(null, null, 1),
+    g.feature(g.point([2, 2]), { city: '東京' }, 2),
+    g.feature(g.point([10, 1]), {}, 3),
+  ]
+  const args = ['join', '-', path('areas.geojson'), '--how', 'left']
+  const records = data.map((row) => JSON.stringify(row)).join('\n')
+  const output = run([...args, '-i', 'ndjson', '-f', 'geojsonseq'], records).stdout
+  const rows = output
+    .split('\x1e')
+    .slice(1)
+    .map((s) => JSON.parse(s))
+  assert.deepEqual(rows, json(args, JSON.stringify(g.featureCollection(data))).features)
+  assert.deepEqual(
+    rows.map(({ properties: p }) => [p.leftIndex, p.rightIndex]),
+    [
+      [0, null],
+      [1, 0],
+      [1, 1],
+      [2, null],
+    ],
+  )
+  assert.equal(rows[1].properties.left.city, '東京')
+  // A complete row reaches stdout before a later malformed record terminates the stream.
+  const partial = run([...args, '-i', 'ndjson', '-f', 'ndjson'], records + '\n{bad}', 1)
+  assert.deepEqual(
+    partial.stdout
+      .trim()
+      .split('\n')
+      .map((s) => JSON.parse(s)),
+    rows,
+  )
+  assert.match(partial.stderr, /record 4/)
+})
+
+test('empty streams still validate join arguments and the target layer', (t) => {
+  const path = temp(t)
+  const zones = path('zones.geojson')
+  writeFileSync(zones, JSON.stringify(g.envelope([0, 0, 1, 1])))
+  const args = ['join', '-', zones, '-i', 'ndjson', '-f', 'ndjson', '--predicate', 'nearest']
+  for (const [option, value, reason] of [
+    ['--k', '0', /positive integer/],
+    ['--k', '1.5', /positive integer/],
+    ['--max-distance', '-1', /non-negative/],
+    ['--right-layer', 'zones', /GeoPackage/],
+  ])
+    assert.match(run([...args, option, value], '', 1).stderr, reason)
+  assert.match(run([...args, '--geographic'], '', 1).stderr, /point layers/)
+})
+
+test('file streams publish complete output and leave existing or failed destinations intact', (t) => {
+  const path = temp(t)
+  const input = Array.from({ length: 2500 }, (_, i) =>
+    JSON.stringify(g.feature(g.point([i % 10, 0]), { city: 'Łódź' }, i)),
+  ).join('\n')
+  const target = path('projected.geojsonseq')
+  const args = ['project', '-i', 'ndjson', '--to', '3857', '-o', target]
+  const failure = run(args, input + '\n' + JSON.stringify(g.point([5, 95])), 1)
+  assert.match(failure.stderr, /range/)
+  assert.equal(existsSync(target), false)
+  run(args, input)
+  const data = readFileSync(target, 'utf8')
+  const rows = data.split('\x1e').slice(1)
+  assert.equal(rows.length, 2500)
+  assert.equal(JSON.parse(rows.at(-1)).id, 2499)
+  assert.equal(JSON.parse(rows[1000]).properties.city, 'Łódź')
+  assert.match(run(args, '', 1).stderr, /EEXIST/)
+  assert.match(run(args, '{malformed}', 1).stderr, /EEXIST/)
+  assert.equal(readFileSync(target, 'utf8'), data)
+  const right = path('right.geojson')
+  writeFileSync(right, JSON.stringify(g.reproject(g.point([0, 0]), 4326, 3857)))
+  const out = path('matches.ndjson')
+  run(['join', target, right, '-o', out])
+  assert.equal(readFileSync(out, 'utf8').trim().split('\n').length, 250)
+})
