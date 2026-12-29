@@ -1,4 +1,5 @@
 export * from './model.js'
+export * from './mask.js'
 export * from './geodesy.js'
 export * from './topology.js'
 export * from './spatial.js'

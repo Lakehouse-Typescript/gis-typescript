@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module'
 import { parseArgs } from 'node:util'
 import { definitionFor } from './crs.js'
 import {
@@ -39,7 +40,7 @@ import { readFeatures } from './records.js'
 import { detectFormat, load, save, saveRecords, stdout, stream } from './cli-io.js'
 import type { Dataset } from './cli-io.js'
 
-const help = `gis-ts <command> [input] [second input] [options]
+const help = `Usage: gis-ts <command> [input] [second input] [options]
 
 Read stdin with - or an omitted input. Write stdout by default.
   info                         Count features, geometry types and vertices
@@ -68,6 +69,11 @@ File options
   --layer NAME                  Select or name a GeoPackage feature layer
   --right-layer NAME            Select a layer from the second GeoPackage
   --pretty                      Indent JSON output
+  -h, --help                    Show this help
+      --version                 Print the package version
+
+Example:
+  gis-ts distance 13.405,52.52 2.3522,48.8566
 
 Use convert, project or join from ndjson/geojsonseq to ndjson/geojsonseq for streaming.
 Join indexes the right layer and streams the left rows.
@@ -96,6 +102,7 @@ function parseCommand() {
     allowPositionals: true,
     options: {
       help: { ...flag, short: 'h' },
+      version: flag,
       'input-format': { ...text, short: 'i' },
       'output-format': { ...text, short: 'f' },
       output: { ...text, short: 'o' },
@@ -125,6 +132,9 @@ function parseOrExit() {
   try {
     return parseCommand()
   } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      error.message = error.message.split('. To specify a positional argument')[0] + '\nRun gis-ts --help for usage.'
+    }
     console.error('gis-ts: ' + (error instanceof Error ? error.message : String(error)))
     process.exit(1)
   }
@@ -253,6 +263,10 @@ const optionsByCommand: Record<string, string[]> = {
   join: ['how', 'predicate', 'max-distance', 'k', 'geographic'],
 }
 async function main() {
+  if (v.version) {
+    const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
+    return stdout(version + '\n')
+  }
   if (!command || command === 'help' || v.help) return stdout(help)
   if (!Object.hasOwn(optionsByCommand, command))
     throw new GisError('unknown command ' + command + ' (see --help)')

@@ -48,6 +48,69 @@ test('multiple feature layers retain identifiers, CRS, null, empty and XYZ geome
     db.close()
   }
 })
+test('large signed 64-bit keys and attributes survive SQLite, GeoJSON and a second GeoPackage', (t) => {
+  const { path, dir } = temp(t)
+  const data = featureCollection([feature(point([2, 1]), { code: 0, open: false }, 0)])
+  writeGeoPackage(path, [{ name: 'stations', data }])
+  const db = new DatabaseSync(path)
+  try {
+    db.exec(`INSERT INTO stations(fid, code, open) VALUES
+      (-9223372036854775808, 9223372036854775807, 1),
+      (9007199254740991, -9007199254740991, 0),
+      (9007199254740992, -9007199254740992, NULL),
+      (9007199254740993, -9007199254740993, 1),
+      (9223372036854775807, NULL, 0)`)
+  } finally {
+    db.close()
+  }
+  const saved = JSON.parse(JSON.stringify(readGeoPackage(path).data))
+  assert.deepEqual(
+    saved.features.map(({ id, properties: p }) => [id, p.code, p.open]),
+    [
+      ['-9223372036854775808', '9223372036854775807', true],
+      [0, 0, false],
+      [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, false],
+      ['9007199254740992', '-9007199254740992', null],
+      ['9007199254740993', '-9007199254740993', true],
+      ['9223372036854775807', null, false],
+    ],
+  )
+  const copy = join(dir, 'copy.gpkg')
+  writeGeoPackage(copy, [{ name: 'stations', data: saved }])
+  assert.deepEqual(readGeoPackage(copy).data, saved)
+  const check = new DatabaseSync(copy, { readOnly: true })
+  try {
+    const row = check
+      .prepare(
+        'SELECT typeof(code) AS kind, CAST(code AS TEXT) AS code FROM stations WHERE fid=9007199254740993',
+      )
+      .get()
+    assert.deepEqual({ ...row }, { kind: 'integer', code: '-9007199254740993' })
+  } finally {
+    check.close()
+  }
+})
+
+test('GeoPackage validates integer ranges and preserves numeric-looking text fields', (t) => {
+  const { path } = temp(t)
+  const write = (...rows) => writeGeoPackage(path, [{ name: 'sites', data: featureCollection(rows) }])
+  const key = '9007199254740993'
+  for (const id of ['001', '3', '+9007199254740993', '9223372036854775808', '-9223372036854775809', 2 ** 53])
+    assert.throws(() => write(feature(null, {}, id)))
+  assert.throws(() => write(feature(null, {}, key), feature(null, {}, key)))
+  assert.throws(() => write(feature(null, { code: 123 }), feature(null, { code: '9223372036854775808' })))
+  assert.throws(() => write(feature(null, { code: 1.5 }), feature(null, { code: key })))
+  write(feature(null, { code: key }, 1), feature(null, { code: '001' }, key), feature(null, { code: '0' }))
+  assert.deepEqual(
+    readGeoPackage(path).data.features.map((f) => [f.id, f.properties.code]),
+    [
+      [1, key],
+      [2, '0'],
+      [key, '001'],
+    ],
+  )
+})
+
 test('failure in a later layer leaves the directory unchanged and existing files survive', (t) => {
   const { path, dir } = temp(t)
   const layer = { name: 'sites', data: point([2, 3]) }

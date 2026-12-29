@@ -17,6 +17,20 @@ Use `assertGeoJSON(value, { geographic: true })` to check WGS84 ranges at an inp
 
 `mapPositions` gives each callback a coordinate copy, retains feature properties and foreign members, and removes cached bounds. `bbox` always recomputes XY limits from the vertices. Empty inputs yield `null` bounds. `geographicBBox` finds the shortest longitude interval covering the vertices. West greater than east indicates a dateline crossing.
 
+## Raster footprints
+
+Use `polygonizeMask` to trace the outer edges of selected pixels. It accepts a packed matrix with `rows` and `cols` or image data with `width` and `height`. A nonzero value selects a pixel. For interleaved images, choose a zero-based channel such as alpha at index 3.
+
+```ts
+import { planarArea, polygonizeMask } from 'gis-typescript'
+
+const mask = { rows: 2, cols: 3, data: Uint8Array.of(1, 1, 0, 0, 1, 0) }
+const footprint = polygonizeMask(mask, { origin: [100, 200], pixelSize: [2, -3] })
+planarArea(footprint) // 18 square map units
+```
+
+The origin marks the outer corner of the first pixel. Signed steps map columns and rows to X and Y. The default origin is `[0, 0]` and each step defaults to one. The result is a MultiPolygon with one polygon per edge-connected region, clockwise holes and counterclockwise shells. Corner contacts keep separate regions distinct. A blank mask produces an empty MultiPolygon. Use a local origin when the pixel size is small compared with the coordinate magnitude.
+
 ## Coordinates and measurements
 
 | Model              | Functions                                                                           | Units                                           |
@@ -79,4 +93,8 @@ gis-ts join observations.ndjson zones.geojson --predicate coveredBy --how left -
 
 Shapefile input uses original coordinates. The CLI reads PRJ projection definitions and writes a PRJ sidecar for known target coordinate systems. For in-memory output, pass `{ srsId: 32633 }` or a WKT `definition` to `writeShapefile`. The reader uses CPG or the DBF encoding hint, then UTF-8. It reads Z values and uses XY or XYZ positions for GIS operations. The writer creates one shape family and coordinate dimension per dataset, emits UTF-8 attributes, and accepts distinct ASCII identifiers up to ten characters. It preserves null shapes, uses record positions as IDs, and represents blank character fields as empty strings. Use clockwise outer rings and counterclockwise inner rings in source Shapefiles.
 
-GeoPackage output uses a new path and one transaction for all layers. Supplied feature IDs are unique safe integers. Missing IDs receive generated keys. Attribute columns support strings, numbers, booleans, and null. The writer reserves `fid` and `geom`. It includes CRS definitions for 4326, 3857 and WGS84 UTM, and accepts WKT definitions for additional EPSG codes. Choose `--layer` to read a particular table from a multilayer file.
+GeoPackage output uses a new path and one transaction for all layers. Supplied feature IDs are unique signed 64-bit integers. Missing IDs receive generated keys. Attribute columns support strings, numbers, booleans, and null. The writer reserves `fid` and `geom`. It includes CRS definitions for 4326, 3857 and WGS84 UTM, and accepts WKT definitions for additional EPSG codes. Choose `--layer` to read a particular table from a multilayer file.
+
+GeoPackage keys, SQLite integer attributes and whole-number DBF fields use JavaScript numbers within the safe integer range. Larger magnitudes use decimal strings such as `"9007199254740993"` so identifiers remain exact in GeoJSON. Use that same representation when writing large GeoPackage keys. A column mixing safe integers and these decimal strings writes as integers. All-string attributes stay text, including padded codes such as `"0042"`.
+
+For a one-column WKT CSV, `toCSV` quotes an empty geometry field as `""`. This keeps a feature with a null geometry distinct from a blank line.

@@ -82,7 +82,8 @@ export function toCSV(input: GeoJSON, options: CSVOptions = {}): string {
     })
     return [...coords, ...props]
   })
-  return stringify([[...header, ...keys], ...rows])
+  // A bare empty field on its own line would be skipped as whitespace on read.
+  return stringify([[...header, ...keys], ...rows], { quoted_empty: header.length + keys.size === 1 })
 }
 
 export interface RecordOptions extends ValidationOptions {

@@ -1,5 +1,6 @@
 import { GisError } from './model.js'
 import type { Feature } from './model.js'
+import { jsonInteger, mixedIntegerFields, wideIntegerText } from './integers.js'
 const utf8 = new TextEncoder()
 type Row = Record<string, unknown>
 interface Field {
@@ -27,6 +28,8 @@ export function readDBF(bytes: Uint8Array, encoding?: string): (Row | null)[] {
     throw new GisError('invalid table dimensions', 'DBF')
   const decoder = new TextDecoder(encodingName(encoding ?? (bytes[29] === 0x57 ? 'windows-1252' : 'utf-8')), {
     fatal: true,
+    // Each field is part of a record, so a leading U+FEFF belongs to its value.
+    ignoreBOM: true,
   })
   const fields: Field[] = []
   let length = 1,
@@ -57,7 +60,7 @@ export function readDBF(bytes: Uint8Array, encoding?: string): (Row | null)[] {
     }
     if (bytes[at++] !== 32) throw new GisError('invalid deletion marker', 'DBF row ' + i)
     const entries: [string, unknown][] = []
-    for (const { name, type, width } of fields) {
+    for (const { name, type, width, decimals } of fields) {
       const text = decoder.decode(bytes.subarray(at, at + width)).replace(/[\0 ]+$/, '')
       at += width
       const value = text.trim()
@@ -66,6 +69,8 @@ export function readDBF(bytes: Uint8Array, encoding?: string): (Row | null)[] {
       if (type === 'L') {
         if (!/^[tfyn?]?$/i.test(value)) throw new GisError('invalid logical value', path)
         field = !value || value === '?' ? null : /^[ty]$/i.test(value)
+      } else if (type === 'N' && decimals === 0 && /^[+-]?\d{16,}$/.test(value)) {
+        field = jsonInteger(BigInt(value))
       } else if (type === 'N' || type === 'F') {
         field = !value || /^\*+$/.test(value) ? null : Number(value)
         if (field !== null && !Number.isFinite(field)) throw new GisError('invalid numeric value', path)
@@ -80,6 +85,7 @@ export function readDBF(bytes: Uint8Array, encoding?: string): (Row | null)[] {
 }
 
 function inferFields(features: readonly Feature[]): Field[] {
+  const mixed = mixedIntegerFields(features)
   const names = new Set<string>()
   for (const f of features) for (const key of Object.keys(f.properties ?? {})) names.add(key)
   const seen = new Set<string>()
@@ -96,6 +102,13 @@ function inferFields(features: readonly Feature[]): Field[] {
     for (const f of features) {
       const value = getField(f, name)
       if (value == null) continue
+      if (mixed.has(name)) {
+        if (!wideIntegerText(value) && !Number.isSafeInteger(value))
+          throw new GisError('expected an exact integer in this field', path)
+        type = 'N'
+        whole = Math.max(whole, String(value).length)
+        continue
+      }
       const next =
         typeof value === 'string'
           ? 'C'
@@ -157,7 +170,7 @@ export function writeDBF(features: readonly Feature[]): Uint8Array {
       const value = getField(f, name)
       let text = type === 'L' ? '?' : type === 'N' ? '*'.repeat(width) : ''
       if (typeof value === 'number') text = value.toFixed(decimals).padStart(width)
-      if (typeof value === 'string') text = value
+      if (typeof value === 'string') text = type === 'N' ? value.padStart(width) : value
       if (typeof value === 'boolean') text = value ? 'T' : 'F'
       const encoded = utf8.encode(text)
       if (encoded.length > width) throw new GisError('field value exceeds width', 'DBF.' + name)

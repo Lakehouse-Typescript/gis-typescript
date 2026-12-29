@@ -137,6 +137,15 @@ test('CSV handles quoting, embedded newlines, empty coordinates, Unicode and str
   assert.throws(() => g.toCSV(g.feature(xy, { longitude: 3 })))
   assert.throws(() => g.toCSV(g.feature(xy, { nested: { k: 2 } })))
 })
+test('a geometry-only CSV keeps null shapes separate from blank lines', () => {
+  const options = { wkt: 'geometry' }
+  for (const geometries of [[null], [null, xy, null, null, ring, null]]) {
+    const data = g.featureCollection(geometries.map((geometry) => g.feature(geometry, {})))
+    const csv = g.toCSV(data, options)
+    assert.deepEqual(g.fromCSV(csv + '\n', options), data)
+  }
+})
+
 test('sequence reader handles split UTF-8, CRLF, blank lines and pretty printed records', async () => {
   const a = g.feature(xy, { name: '東京 🌍' }, 0),
     b = g.feature(null, null)
@@ -186,6 +195,27 @@ test('deleted DBF rows maintain alignment, prototype-looking attribute names sta
   assert.equal(output.features[0].id, 1)
   assert.equal(output.features[0].properties.__proto__, 'two')
 })
+test('DBF preserves integer identifiers, significant leading Unicode and mixed-width round trips', () => {
+  const codes = ['9007199254740992', '9007199254740993', '-9223372036854775808', '9007199254740991', '0']
+  const data = g.featureCollection(codes.map((code) => g.feature(xy, { code, name: '\ufeffWest' })))
+  const files = g.writeShapefile(data)
+  // Use an external-style dBASE numeric column with twenty digits and zero decimal places.
+  files.dbf[32 + 11] = 'N'.charCodeAt(0)
+  const result = g.readShapefile(files)
+  assert.deepEqual(
+    result.features.map((f) => f.properties.code),
+    ['9007199254740992', '9007199254740993', '-9223372036854775808', Number.MAX_SAFE_INTEGER, 0],
+  )
+  assert.equal(result.features[0].properties.name, '\ufeffWest')
+  const copy = g.writeShapefile(result)
+  assert.equal(copy.dbf[32 + 11], 'N'.charCodeAt(0))
+  assert.deepEqual(g.readShapefile(copy), result)
+  assert.deepEqual(
+    g.readShapefile(g.writeShapefile(data)).features.map((f) => f.properties.code),
+    codes,
+  )
+})
+
 test('Shapefile writer rejects lossy coercions and reader detects damaged sidecars', () => {
   for (const data of [
     g.featureCollection([g.feature(xy), g.feature(xyz)]),

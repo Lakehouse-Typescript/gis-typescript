@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { asFeatures, assertGeoJSON, bbox, feature, featureCollection, GisError, positions } from './model.js'
 import type { Feature, FeatureCollection, GeoJSON, Geometry } from './model.js'
 import { readWKB, toWKB } from './wkb.js'
+import { jsonInteger, mixedIntegerFields, wideIntegerText } from './integers.js'
 
 export interface GeoPackageLayer {
   name: string
@@ -104,17 +105,18 @@ export function readGeoPackage(path: string, name?: string): LayerDescription & 
       throw new GisError('expected feature identifier and geometry columns')
     const properties = columns.filter((c) => c.name !== pk && c.name !== table.column)
     const features: Feature[] = []
-    for (const row of db
-      .prepare('SELECT * FROM ' + identifier(table.name) + ' ORDER BY ' + identifier(pk))
-      .iterate()) {
-      const id = row[pk]
-      if (typeof id !== 'number' || !Number.isSafeInteger(id))
-        throw new GisError('expected a safe integer feature key')
+    const records = db.prepare('SELECT * FROM ' + identifier(table.name) + ' ORDER BY ' + identifier(pk))
+    records.setReadBigInts(true)
+    for (const row of records.iterate()) {
+      const keyValue = row[pk]
+      if (typeof keyValue !== 'bigint') throw new GisError('expected an integer feature key')
+      const id = jsonInteger(keyValue)
       const fields = properties.map((c) => {
         const key = String(c.name),
           value = row[key]
         if (value instanceof Uint8Array) throw new GisError('expected scalar feature attributes', key)
-        return [key, value !== null && String(c.type).toUpperCase() === 'BOOLEAN' ? Boolean(value) : value]
+        if (value !== null && String(c.type).toUpperCase() === 'BOOLEAN') return [key, Boolean(value)]
+        return [key, typeof value === 'bigint' ? jsonInteger(value) : value]
       })
       features.push(feature(decodeGeometry(row[table.column], table.srsId), Object.fromEntries(fields), id))
     }
@@ -141,6 +143,15 @@ CREATE TABLE gpkg_geometry_columns (
   z TINYINT NOT NULL, m TINYINT NOT NULL, PRIMARY KEY(table_name,column_name)
 );`
 
+function sqliteInteger(value: unknown, path: string): number | bigint {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value
+  if (wideIntegerText(value)) {
+    const integer = BigInt(value)
+    if (BigInt.asIntN(64, integer) === integer) return integer
+  }
+  throw new GisError('expected an exact signed 64-bit integer', path)
+}
+
 function insertLayer(db: DatabaseSync, layer: GeoPackageLayer) {
   const { name, data, srsId = 4326 } = layer
   assertGeoJSON(data, { geographic: srsId === 4326 })
@@ -150,12 +161,13 @@ function insertLayer(db: DatabaseSync, layer: GeoPackageLayer) {
   const seen = new Set(['fid', 'geom'])
   const types = new Set<string>()
   const dims = new Set<number>()
-  const ids = new Set<number>()
+  const ids = new Set<number | bigint>()
+  const mixed = mixedIntegerFields(rows)
   for (const f of rows) {
     if (f.id !== undefined) {
-      if (typeof f.id !== 'number' || !Number.isSafeInteger(f.id) || ids.has(f.id))
-        throw new GisError('GeoPackage feature IDs must be unique safe integers', name)
-      ids.add(f.id)
+      const id = sqliteInteger(f.id, name)
+      if (ids.has(id)) throw new GisError('GeoPackage feature IDs must be unique', name)
+      ids.add(id)
     }
     if (f.geometry) {
       types.add(f.geometry.type.toUpperCase())
@@ -168,6 +180,10 @@ function insertLayer(db: DatabaseSync, layer: GeoPackageLayer) {
         fields.set(key, '')
       }
       if (v == null) continue
+      if (mixed.has(key)) {
+        fields.set(key, 'INTEGER')
+        continue
+      }
       const next =
         typeof v === 'boolean'
           ? 'BOOLEAN'
@@ -208,11 +224,13 @@ function insertLayer(db: DatabaseSync, layer: GeoPackageLayer) {
     while (ids.has(next)) next++
     const values = Array.from(fields.keys(), (key) => {
       const value = f.properties && Object.hasOwn(f.properties, key) ? f.properties[key] : null
+      if (value != null && mixed.has(key)) return sqliteInteger(value, key)
       if (typeof value === 'boolean') return Number(value)
       if (typeof value === 'string' || typeof value === 'number') return value
       return null
     })
-    statement.run(f.id ?? next++, f.geometry ? geometryBytes(f.geometry, srsId) : null, ...values)
+    const id = f.id === undefined ? next++ : sqliteInteger(f.id, name)
+    statement.run(id, f.geometry ? geometryBytes(f.geometry, srsId) : null, ...values)
   }
 }
 
