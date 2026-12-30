@@ -303,7 +303,10 @@ export function* positions(obj: GeoJSON): Generator<Position> {
   for (const g of parts(obj)) {
     switch (g.type) {
       case 'Point':
-        yield g.coordinates
+        // GeoParquet uses [] for POINT EMPTY, which contributes no position.
+        if (g.coordinates.length) {
+          yield g.coordinates
+        }
         break
       case 'LineString':
         yield* g.coordinates

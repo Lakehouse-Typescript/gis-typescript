@@ -56,6 +56,44 @@ Each batch starts its left row indices at zero. To combine batches in a table,
 keep a site identifier alongside the area name. A left join preserves sites outside
 the surveyed area, and overlapping areas can produce several rows for one site.
 
+### Stream a GeoParquet join
+
+For a large survey, build the index once and stream sites from
+`parquet-typescript`. Here `areaBytes` and `siteBytes` hold GeoParquet data
+in the same coordinate system. Each result carries the original site,
+its zero-based position in the stream and the matching area.
+
+```ts
+import { joinStream } from 'gis-typescript'
+import { STRtree } from 'geos-typescript'
+import { readGeoParquet, streamGeoParquet } from 'parquet-typescript'
+
+const { features } = await readGeoParquet(areaBytes)
+const index = new STRtree(features)
+const sites = streamGeoParquet(siteBytes)
+for await (const { left, right, leftIndex } of joinStream(sites, index, {
+  predicate: 'coveredBy',
+  how: 'left',
+})) {
+  console.log(leftIndex, left.id, right?.id ?? null)
+}
+```
+
+The join consumes one site and all of its matches before requesting the next
+site. Breaking the loop closes the source iterator. For cancellation during
+reads, pass the same `signal` to `streamGeoParquet` and `joinStream`.
+
+For rows from `streamGeoParquetRows` or GeoArrow's `iterGeometryRows`,
+set `geometryColumn: 'site'` to select a decoded column. For a computed
+geometry, pass `getGeometry: row => point([row.x, row.y])` instead. The
+join calls the accessor once per row and keeps the complete source record
+in `left`. This lets you project query coordinates while preserving the originals.
+
+A GEOS tree returns the original indexed items and uses planar distances.
+Use `SpatialIndex` for WGS84 point distances with `metric: 'geodesic'`.
+For either index, radius joins follow source order and nearest joins follow
+distance, with input order resolving ties.
+
 ## Choose the measurement model
 
 Use `[longitude, latitude]` in decimal degrees for WGS84. A third coordinate holds elevation. WGS84 distance and length use metres, area uses square metres, and bearings use degrees clockwise from north.

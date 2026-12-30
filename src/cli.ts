@@ -34,7 +34,7 @@ import {
   validityProblem,
 } from './topology.js'
 import type { Predicate } from './topology.js'
-import { joinRows, SpatialIndex } from './spatial.js'
+import { joinStream } from './spatial.js'
 import type { JoinOptions } from './spatial.js'
 import { readFeatures } from './records.js'
 import { detectFormat, load, save, saveRecords, stdout, stream } from './cli-io.js'
@@ -136,7 +136,8 @@ function parseOrExit() {
     return parseCommand()
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
-      error.message = error.message.split('. To specify a positional argument')[0] + `\nRun ${cliName} --help for usage.`
+      error.message =
+        error.message.split('. To specify a positional argument')[0] + `\nRun ${cliName} --help for usage.`
     }
     console.error(`${cliName}: ` + (error instanceof Error ? error.message : String(error)))
     process.exit(1)
@@ -222,28 +223,28 @@ async function* joinedFeatures(
       assertGeoJSON(row, { geographic: true })
     }
   }
-  const index = new SpatialIndex(targets)
   const project = geographic && leftCRS !== 4326 ? projection(leftCRS, 4326) : null
-  let leftIndex = 0
-  for await (const left of rows) {
-    // Only the search coordinates change. Preserve the input geometry, including Z, in the result.
-    const query = project ? mapPositions(left, project) : left
-    for (const { right, rightIndex, distance } of joinRows([query], index, options)) {
-      yield feature(
-        left.geometry,
-        {
-          left: left.properties,
-          right: right?.properties ?? null,
-          leftIndex,
-          rightIndex,
-          leftId: left.id,
-          rightId: right?.id,
-          distance,
-        },
-        left.id,
-      )
-    }
-    leftIndex++
+  // Only the search coordinates change. Keep the original geometry, including Z, in the result.
+  const pairs = project
+    ? joinStream(rows, targets, {
+        ...options,
+        getGeometry: ({ geometry }) => geometry && mapPositions(geometry, project),
+      })
+    : joinStream(rows, targets, options)
+  for await (const { left, leftIndex, right, rightIndex, distance } of pairs) {
+    yield feature(
+      left.geometry,
+      {
+        left: left.properties,
+        right: right?.properties ?? null,
+        leftIndex,
+        rightIndex,
+        leftId: left.id,
+        rightId: right?.id,
+        distance,
+      },
+      left.id,
+    )
   }
 }
 const optionsByCommand: Record<string, string[]> = {

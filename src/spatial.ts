@@ -1,6 +1,6 @@
 import { assertGeoJSON, bbox, checkBBox, checkPosition, finite, geometryOf, GisError } from './model.js'
 import { distance as geodesicDistance } from './geodesy.js'
-import type { BBox, Feature, Point, Position, ShapeInput } from './model.js'
+import type { BBox, Feature, Geometry, Point, Position, ShapeInput } from './model.js'
 import { matches, planarDistance, predicates } from './topology.js'
 import type { Predicate } from './topology.js'
 
@@ -262,7 +262,7 @@ export type JoinOptions = { how?: 'inner' | 'left' } & (
   | { predicate: 'withinDistance'; maxDistance: number; metric?: DistanceMetric }
   | ({ predicate: 'nearest' } & NearestOptions)
 )
-export interface Joined<L extends Feature = Feature, R extends Feature = Feature> {
+export interface Joined<L = Feature, R = Feature> {
   left: L
   leftIndex: number
   right: R | null
@@ -270,36 +270,165 @@ export interface Joined<L extends Feature = Feature, R extends Feature = Feature
   distance?: number
 }
 
-/** Stream joined pairs without merging or renaming either table's properties. */
-export function* joinRows<L extends Feature, R extends Feature>(
-  left: Iterable<L>,
-  right: Layer<R> | SpatialIndex<R>,
-  options: JoinOptions = {},
-): Generator<Joined<L, R>> {
-  const index = right instanceof SpatialIndex ? right : new SpatialIndex(right)
-  if (options.how !== undefined && options.how !== 'left' && options.how !== 'inner')
+interface IndexedItem<R> {
+  readonly index: number
+  readonly item: R
+}
+interface IndexedNeighbor<R> extends IndexedItem<R> {
+  readonly distance: number
+}
+
+/** A reusable planar index such as geos-typescript's STRtree. */
+export interface PlanarIndex<R> {
+  query(geometry: Geometry, predicate?: Predicate): readonly IndexedItem<R>[]
+  nearestK(geometry: Geometry, k: number, maxDistance?: number): readonly IndexedNeighbor<R>[]
+  withinDistance(geometry: Geometry, maxDistance: number): readonly IndexedNeighbor<R>[]
+}
+
+export type JoinTarget<R> = Layer<R & Feature> | SpatialIndex<R & Feature> | PlanarIndex<R>
+type JoinHit<R> = IndexedItem<R> | Hit<R & Feature>
+type Lookup<R> = (row: Feature) => readonly JoinHit<R>[]
+
+function lookup<R>(right: JoinTarget<R>, options: JoinOptions): Lookup<R> {
+  if (options.how !== undefined && options.how !== 'left' && options.how !== 'inner') {
     throw new GisError('expected left or inner join')
-  let leftIndex = 0
-  for (const row of left) {
-    const hits =
-      options.predicate === 'nearest'
-        ? index.nearest(row, options)
-        : options.predicate === 'withinDistance'
-          ? index.withinDistance(row, options.maxDistance, options.metric)
-          : index.query(row, options.predicate)
-    if (hits.length === 0 && options.how === 'left')
-      yield { left: row, leftIndex, right: null, rightIndex: null }
-    for (const hit of hits) {
-      const pair: Joined<L, R> = { left: row, leftIndex, right: hit.feature, rightIndex: hit.index }
-      if ('distance' in hit && typeof hit.distance === 'number') pair.distance = hit.distance
-      yield pair
+  }
+  if ('nearestK' in right) {
+    if ('metric' in options && options.metric !== undefined && options.metric !== 'planar') {
+      throw new GisError('external indices use planar distances')
     }
-    leftIndex++
+    return ({ geometry }) => {
+      if (geometry === null || (options.predicate === 'disjoint' && !bbox(geometry))) {
+        return []
+      }
+      if (options.predicate === 'nearest') {
+        return right.nearestK(geometry, options.k ?? 1, options.maxDistance)
+      }
+      if (options.predicate === 'withinDistance') {
+        // Radius joins follow source order even when the index returns nearest first.
+        return right.withinDistance(geometry, options.maxDistance).toSorted((a, b) => a.index - b.index)
+      }
+      return right.query(geometry, options.predicate)
+    }
+  }
+  const index = right instanceof SpatialIndex ? right : new SpatialIndex(right)
+  if (options.predicate === 'nearest') {
+    return (row) => index.nearest(row, options)
+  }
+  if (options.predicate === 'withinDistance') {
+    return (row) => index.withinDistance(row, options.maxDistance, options.metric)
+  }
+  return (row) => index.query(row, options.predicate)
+}
+
+function* joinOne<L, R>(
+  left: L,
+  leftIndex: number,
+  hits: readonly JoinHit<R>[],
+  outer: boolean,
+): Generator<Joined<L, R>> {
+  if (outer && hits.length === 0) {
+    yield { left, leftIndex, right: null, rightIndex: null }
+  }
+  for (const hit of hits) {
+    const right = 'item' in hit ? hit.item : hit.feature
+    const pair: Joined<L, R> = { left, leftIndex, right, rightIndex: hit.index }
+    if ('distance' in hit && typeof hit.distance === 'number') {
+      pair.distance = hit.distance
+    }
+    yield pair
   }
 }
-export function spatialJoin<L extends Feature, R extends Feature>(
+
+/** Stream joined pairs without merging or renaming either table's properties. */
+export function* joinRows<L extends Feature, R = Feature>(
+  left: Iterable<L>,
+  right: JoinTarget<R>,
+  options: JoinOptions = {},
+): Generator<Joined<L, R>> {
+  const find = lookup(right, options)
+  let i = 0
+  for (const row of left) {
+    yield* joinOne(row, i++, find(row), options.how === 'left')
+  }
+}
+
+type StreamOptions = JoinOptions & { signal?: AbortSignal }
+type Accessor<L> = (row: L, index: number) => Geometry | null
+type Selector<L> =
+  | { getGeometry: Accessor<L>; geometryColumn?: never }
+  | { geometryColumn: keyof L & string; getGeometry?: never }
+
+function columnGeometry<L>(column: keyof L & string, external: boolean): Accessor<L> {
+  return (row, index) => {
+    if (row == null || !Object.hasOwn(row, column)) {
+      throw new GisError('missing ' + column + ' at row ' + index)
+    }
+    const value: unknown = row[column]
+    if (value === null) {
+      return null
+    }
+    if (
+      typeof value !== 'object' ||
+      !('type' in value) ||
+      !('coordinates' in value || 'geometries' in value)
+    ) {
+      throw new GisError('expected a decoded geometry in ' + column + ' at row ' + index)
+    }
+    // GEOS validates its own layouts, including typed empties and measured coordinates.
+    if (!external) {
+      if ('coordinates' in value && Array.isArray(value.coordinates) && !value.coordinates.length) {
+        return null
+      }
+      assertGeoJSON(value)
+    }
+    return value as Geometry
+  }
+}
+
+/** Pull the next feature after all matches for the current row have been consumed. */
+export function joinStream<L extends Feature, R = Feature>(
+  left: AsyncIterable<L> | Iterable<L>,
+  right: JoinTarget<R>,
+  options?: StreamOptions,
+): AsyncGenerator<Joined<L, R>>
+/** Query a geometry column or projected copy while keeping the original input row. */
+export function joinStream<L, R = Feature>(
+  left: AsyncIterable<L> | Iterable<L>,
+  right: JoinTarget<R>,
+  options: StreamOptions & Selector<L>,
+): AsyncGenerator<Joined<L, R>>
+export async function* joinStream<L, R = Feature>(
+  left: AsyncIterable<L> | Iterable<L>,
+  right: JoinTarget<R>,
+  options: StreamOptions & Partial<Selector<L>> = {},
+): AsyncGenerator<Joined<L, R>> {
+  const { signal, geometryColumn } = options
+  signal?.throwIfAborted()
+  if (geometryColumn !== undefined && options.getGeometry) {
+    throw new GisError('choose a geometry column or an accessor')
+  }
+  const getGeometry =
+    geometryColumn === undefined
+      ? options.getGeometry
+      : columnGeometry<L>(geometryColumn, 'nearestK' in right)
+  const find = lookup(right, options)
+  let i = 0
+  for await (const row of left) {
+    signal?.throwIfAborted()
+    const query: Feature = getGeometry
+      ? { type: 'Feature', geometry: getGeometry(row, i), properties: null }
+      : (row as Feature)
+    for (const pair of joinOne(row, i++, find(query), options.how === 'left')) {
+      yield pair
+      signal?.throwIfAborted()
+    }
+  }
+}
+
+export function spatialJoin<L extends Feature, R = Feature>(
   left: Layer<L>,
-  right: Layer<R> | SpatialIndex<R>,
+  right: JoinTarget<R>,
   options: JoinOptions = {},
 ): Joined<L, R>[] {
   return Array.from(joinRows(rows(left), right, options))
