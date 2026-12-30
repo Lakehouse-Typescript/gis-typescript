@@ -226,3 +226,38 @@ test('geodesic joins use ellipsoidal metres and wrap at the dateline and poles',
     )
   }
 })
+
+test('inclusive radius checks preserve the distance of the exact geometry', () => {
+  const query = point([0, 0])
+  const rectangle = envelope([1, 5, 2, 6])
+  const radius = planarDistance(query, rectangle)
+  const layer = [feature(rectangle), ...Array.from({ length: 80 }, (_, i) => f(100 + i, 100, i))]
+  const index = new SpatialIndex(layer)
+  assert.equal(index.nearest(query, { maxDistance: radius })[0].distance, radius)
+  assert.equal(index.withinDistance(query, radius)[0].distance, radius)
+  assert.deepEqual(index.nearest(query, { maxDistance: radius - 1e-14 }), [])
+
+  const tiny = feature(envelope([1e-180, 1e-180, 1, 1]))
+  const tinyIndex = new SpatialIndex([tiny])
+  const edge = planarDistance(query, tiny)
+  assert.equal(tinyIndex.nearest(query, { maxDistance: edge })[0].distance, edge)
+  assert.equal(tinyIndex.withinDistance(query, edge)[0].distance, edge)
+})
+
+test('radius expansion preserves points on both sides of a cancelling coordinate', () => {
+  for (const sign of [-1, 1]) {
+    const query = point([sign, 0])
+    const stations = [f(-1e-20 * sign, 0), f(-1e-10 * sign, 0)]
+    const index = new SpatialIndex(stations)
+    const radius = planarDistance(query, stations[0])
+    assert.deepEqual(
+      index.withinDistance(query, radius).map((h) => h.index),
+      [0],
+    )
+    assert.deepEqual(
+      index.nearest(query, { k: 2, maxDistance: radius }).map((h) => h.index),
+      [0],
+    )
+    assert.deepEqual(index.withinDistance(query, radius - Number.EPSILON), [])
+  }
+})

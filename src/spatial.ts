@@ -9,11 +9,22 @@ function rows<F extends Feature>(layer: Layer<F>): readonly F[] {
   return 'features' in layer ? layer.features : layer
 }
 type Node = { bounds: BBox; index: number } | { bounds: BBox; children: Node[] }
-function intersectsBox(a: BBox, b: BBox): boolean {
-  return a[0] <= b[2] && a[1] <= b[3] && a[2] >= b[0] && a[3] >= b[1]
+function intersectsBox(a: BBox, b: BBox, margin: number): boolean {
+  // Subtract in the same direction as a distance calculation. Expanding the
+  // query first can lose the last bit when the radius nearly cancels an axis.
+  return a[0] - b[2] <= margin && a[1] - b[3] <= margin && b[0] - a[2] <= margin && b[1] - a[3] <= margin
 }
-function boxDistance(a: BBox, b: BBox): number {
-  return Math.hypot(Math.max(0, a[0] - b[2], b[0] - a[2]), Math.max(0, a[1] - b[3], b[1] - a[3]))
+
+// JTS computes distances with a sum of squares. Account for roundoff and
+// possible underflow before pruning. Exact distances still decide membership.
+const normalDistance = 2 ** -511
+const tolerance = 4 * Number.EPSILON
+function lowerBound(a: BBox, b: BBox): number {
+  const dx = Math.max(0, a[0] - b[2], b[0] - a[2])
+  const dy = Math.max(0, a[1] - b[3], b[1] - a[3])
+  const squared = dx * dx + dy * dy
+  if (squared < normalDistance * normalDistance) return 0
+  return (Number.isFinite(squared) ? Math.sqrt(squared) : Math.hypot(dx, dy)) * (1 - tolerance)
 }
 // The WGS84 meridional and prime vertical curvature radii both exceed 6,300 km.
 // Bound the haversine terms independently to underestimate distance to every point in the box.
@@ -135,12 +146,12 @@ export class SpatialIndex<F extends Feature = Feature> {
     this.#root = pack(nodes)
   }
 
-  #search(bounds: BBox, query?: ShapeInput, predicate: Predicate = 'intersects'): number[] {
+  #search(bounds: BBox, query?: ShapeInput, predicate: Predicate = 'intersects', margin = 0): number[] {
     const stack = this.#root ? [this.#root] : []
     const hits: number[] = []
     while (stack.length) {
       const node = stack.pop()!
-      const overlaps = intersectsBox(node.bounds, bounds)
+      const overlaps = intersectsBox(node.bounds, bounds, margin)
       if (!overlaps && predicate !== 'disjoint') continue
       if ('index' in node) {
         // Separate envelopes prove disjointness. Overlapping envelopes need an exact test.
@@ -175,7 +186,8 @@ export class SpatialIndex<F extends Feature = Feature> {
     const b = bbox(query)
     if (!b) return []
     const result: Neighbor<F>[] = []
-    for (const i of this.#search([b[0] - d, b[1] - d, b[2] + d, b[3] + d])) {
+    const margin = Math.max(normalDistance, d * (1 + tolerance))
+    for (const i of this.#search(b, undefined, 'intersects', margin)) {
       const distance = planarDistance(query, this.#features[i])
       if (distance <= d) result.push({ ...this.#hit(i), distance })
     }
@@ -209,11 +221,15 @@ export class SpatialIndex<F extends Feature = Feature> {
       if (distance > limit) break
       if ('children' in node) {
         for (const child of node.children) {
-          const d = origin ? geographicLowerBound(origin, child.bounds) : boxDistance(child.bounds, b)
+          const exactPoint = planarPoints && 'index' in child
+          const d = origin
+            ? geographicLowerBound(origin, child.bounds)
+            : exactPoint
+              ? Math.hypot(child.bounds[0] - b[0], child.bounds[1] - b[1])
+              : lowerBound(child.bounds, b)
           if (!(d <= limit)) continue
           // Point envelopes already give the exact planar distance. A single nearest
           // neighbor can tighten the bound immediately without queueing every leaf.
-          const exactPoint = planarPoints && 'index' in child
           if (exactPoint && k === 1) {
             if (d < limit || closest < 0 || child.index < closest) {
               closest = child.index
