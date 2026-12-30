@@ -40,7 +40,10 @@ import { readFeatures } from './records.js'
 import { detectFormat, load, save, saveRecords, stdout, stream } from './cli-io.js'
 import type { Dataset } from './cli-io.js'
 
-const help = `Usage: gis-ts <command> [input] [second input] [options]
+const invokedName = process.argv[1]?.split(/[\\/]/).pop()
+const cliName = invokedName === 'gis-typescript' ? invokedName : 'gis-ts'
+
+const help = `Usage: ${cliName} <command> [input] [second input] [options]
 
 Read stdin with - or an omitted input. Write stdout by default.
   info                         Count features, geometry types and vertices
@@ -73,7 +76,7 @@ File options
       --version                 Print the package version
 
 Example:
-  gis-ts distance 13.405,52.52 2.3522,48.8566
+  ${cliName} distance 13.405,52.52 2.3522,48.8566
 
 Use convert, project or join from ndjson/geojsonseq to ndjson/geojsonseq for streaming.
 Join indexes the right layer and streams the left rows.
@@ -133,9 +136,9 @@ function parseOrExit() {
     return parseCommand()
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
-      error.message = error.message.split('. To specify a positional argument')[0] + '\nRun gis-ts --help for usage.'
+      error.message = error.message.split('. To specify a positional argument')[0] + `\nRun ${cliName} --help for usage.`
     }
-    console.error('gis-ts: ' + (error instanceof Error ? error.message : String(error)))
+    console.error(`${cliName}: ` + (error instanceof Error ? error.message : String(error)))
     process.exit(1)
   }
 }
@@ -401,6 +404,6 @@ process.stdout.on('error', (error: NodeJS.ErrnoException) => {
   throw error
 })
 main().catch((error) => {
-  console.error('gis-ts: ' + (error instanceof Error ? error.message : String(error)))
+  console.error(`${cliName}: ` + (error instanceof Error ? error.message : String(error)))
   process.exitCode = 1
 })
