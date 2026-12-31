@@ -1,8 +1,8 @@
 import { definitionFor } from './crs.js'
 import { asFeatures, assertGeoJSON, bbox, feature, featureCollection, GisError, positions } from './model.js'
-import type { BBox, Feature, FeatureCollection, GeoJSON, Geometry, Position } from './model.js'
+import type { BBox, Feature, FeatureCollection, GeoJSON, Geometry, Polygon, Position } from './model.js'
 import { signedArea } from './geodesy.js'
-import { locatePoint } from './topology.js'
+import { covers, locatePoint } from './topology.js'
 import { readDBF, writeDBF } from './dbf.js'
 
 export interface Shapefile {
@@ -31,36 +31,50 @@ function readHeader(view: DataView, label: string) {
     throw new GisError('unsupported shape type ' + type, label)
   return type
 }
+function enclosesHole(shell: Position[], hole: Position[]): boolean {
+  const polygon: Polygon = { type: 'Polygon', coordinates: [shell] }
+  const location = locatePoint(hole[0], polygon)
+  // Two shells can share the starting vertex. Check the whole hole in that case.
+  if (location === 'boundary') {
+    return covers(polygon, { type: 'Polygon', coordinates: [hole] })
+  }
+  return location === 'interior'
+}
+
 function polygons(rings: Position[][]): Geometry {
-  const shells: Position[][][] = [],
-    holes: Position[][] = []
+  type Shell = { area: number; rings: Position[][] }
+  const shells: Shell[] = []
+  const holes: { area: number; ring: Position[] }[] = []
   for (const ring of rings) {
     const area = signedArea(ring)
-    if (!area) throw new GisError('zero-area polygon ring', 'SHP')
-    if (area < 0) shells.push([ring.reverse()])
-    else holes.push(ring.reverse())
+    if (!area) {
+      throw new GisError('zero-area polygon ring', 'SHP')
+    }
+    if (area < 0) {
+      shells.push({ area: -area, rings: [ring.reverse()] })
+    } else {
+      holes.push({ area, ring: ring.reverse() })
+    }
   }
   // A multipart feature can contain islands. Attach each hole to its smallest enclosing shell.
   for (const hole of holes) {
-    let owner: Position[][] | undefined,
-      smallest = Infinity
+    let owner: Shell | undefined
     for (const shell of shells) {
-      const a = signedArea(shell[0])
-      if (
-        a < smallest &&
-        a > Math.abs(signedArea(hole)) &&
-        locatePoint(hole[0], { type: 'Polygon', coordinates: [shell[0]] }) !== 'exterior'
-      ) {
+      if (shell.area <= hole.area || (owner && shell.area >= owner.area)) {
+        continue
+      }
+      if (enclosesHole(shell.rings[0], hole.ring)) {
         owner = shell
-        smallest = a
       }
     }
-    if (!owner) throw new GisError('hole has no enclosing clockwise shell', 'SHP')
-    owner.push(hole)
+    if (!owner) {
+      throw new GisError('hole has no enclosing clockwise shell', 'SHP')
+    }
+    owner.rings.push(hole.ring)
   }
   return shells.length === 1
-    ? { type: 'Polygon', coordinates: shells[0] }
-    : { type: 'MultiPolygon', coordinates: shells }
+    ? { type: 'Polygon', coordinates: shells[0].rings }
+    : { type: 'MultiPolygon', coordinates: shells.map((shell) => shell.rings) }
 }
 function readRecord(view: DataView, type: number): Geometry | null {
   const code = view.getInt32(0, true)

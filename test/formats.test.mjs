@@ -213,6 +213,35 @@ test('Shapefile families, attributes, islands and null shapes interoperate witho
   for (const fc of [g.featureCollection([]), g.featureCollection([g.feature(null, {}, 0)])])
     assert.deepEqual(g.readShapefile(g.writeShapefile(fc)), fc)
 })
+test('Shapefile holes stay with their enclosing shell at a shared vertex', () => {
+  // Both shells touch at the start of the hole. Even the smaller shell's bounds contain it.
+  const shape = g.fromWKT(
+    'MULTIPOLYGON (((0 0,10 0,10 10,0 10,0 0),(0 0,1 2,2 1,0 0)),((0 0,-1 3,-3 3,-3 -3,3 -3,3 -1,0 0)))',
+  )
+  assert.ok(g.isValid(shape))
+  const reversed = g.multiPolygon(shape.coordinates.toReversed())
+  for (const input of [shape, reversed, g.mapPositions(shape, ([x, y]) => [x, y, x + y])]) {
+    const output = g.readShapefile(g.writeShapefile(input)).features[0].geometry
+    assert.deepEqual(output, input)
+    assert.equal(g.locatePoint([1, 1], output), 'exterior')
+  }
+
+  const [[, hole], [neighbor]] = shape.coordinates
+  const orphan = g.writeShapefile(g.polygon([neighbor, hole]))
+  assert.throws(() => g.readShapefile(orphan), /no enclosing clockwise shell/)
+})
+
+test('Shapefile holes on an island use the smallest enclosing shell', () => {
+  const island = [g.envelope([3, 3, 7, 7]).coordinates[0], g.envelope([4, 4, 6, 6]).coordinates[0].reverse()]
+  for (const shells of [
+    [ring.coordinates, island],
+    [island, ring.coordinates],
+  ]) {
+    const shape = g.multiPolygon(shells)
+    assert.deepEqual(g.readShapefile(g.writeShapefile(shape)).features[0].geometry, shape)
+  }
+})
+
 test('deleted DBF rows maintain alignment, prototype-looking attribute names stay data', () => {
   const rows = g.featureCollection([g.feature(xy, { constructor: 1 }), g.feature(xy, { constructor: 2 })])
   assert.throws(() => g.writeShapefile(rows), /identifiers/)
