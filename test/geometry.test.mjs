@@ -197,6 +197,27 @@ test('tile edges clamp at the poles and world longitude edges', () => {
   assert.throws(() => g.tileAt([0, 0], -1))
   assert.throws(() => g.tileBounds({ x: 1, y: 2, z: 0 }))
 })
+test('northwest corners round-trip through tile bounds at low and high zooms', () => {
+  for (const z of [0, 2, 10, 30]) {
+    const n = 2 ** z
+    const step = Math.max(1, n / 1024)
+    for (let y = 0; y < n; y += step) {
+      const tile = { x: n - 1 - y, y, z }
+      const [west, , , north] = g.tileBounds(tile)
+      assert.deepEqual(g.tileAt([west, north], z), tile)
+    }
+  }
+})
+test('tile lookup distinguishes points immediately across a shared edge', () => {
+  const tile = { x: 1, y: 1, z: 2 }
+  const [west, , , north] = g.tileBounds(tile)
+  // Both coordinates have magnitude between 64 and 128, so this is one floating-point step.
+  const step = 2 ** -46
+  assert.deepEqual(g.tileAt([west - step, north + step], 2), { x: 0, y: 0, z: 2 })
+  assert.deepEqual(g.tileAt([west + step, north - step], 2), tile)
+  assert.deepEqual(g.tileAt([-1e-15, 1e-15], 2), tile)
+  assert.deepEqual(g.tileAt([1e-15, -1e-15], 2), { x: 2, y: 2, z: 2 })
+})
 test('exact point location distinguishes holes, vertices and outer edges', () => {
   for (const [xy, loc] of [
     [[1, 1], 'interior'],

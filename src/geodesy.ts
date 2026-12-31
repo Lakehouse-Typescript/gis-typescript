@@ -205,14 +205,26 @@ function tileSize(z: number) {
   if (!Number.isInteger(z) || z < 0 || z > 30) throw new GisError('zoom must be an integer from 0 to 30')
   return 2 ** z
 }
+function tileLongitude(column: number, n: number): number {
+  return (360 * column) / n - 180
+}
+function tileLatitude(row: number, n: number): number {
+  return (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) * 180) / Math.PI
+}
+/** Shared edges belong to the tile to the east or south. Clamp at the world limits. */
 export function tileAt(p: Position, z: number): Tile {
   checkPosition(p, 'position', true)
   const n = tileSize(z)
-  const clamp = (x: number) => Math.max(0, Math.min(n - 1, Math.floor(x)))
-  const phi = (p[1] * Math.PI) / 180
+  const [lon, lat] = p
+  const clamp = (i: number) => Math.max(0, Math.min(n - 1, i))
+  const phi = (lat * Math.PI) / 180
+  // Projection can round a point across an edge. Find the nearest grid line,
+  // then choose its side in degrees using the same edges as tileBounds.
+  const column = Math.round((n * (lon + 180)) / 360)
+  const row = Math.round((n * (1 - Math.asinh(Math.tan(phi)) / Math.PI)) / 2)
   return {
-    x: clamp((n * (p[0] + 180)) / 360),
-    y: clamp((n * (1 - Math.asinh(Math.tan(phi)) / Math.PI)) / 2),
+    x: clamp(lon < tileLongitude(column, n) ? column - 1 : column),
+    y: clamp(lat > tileLatitude(row, n) ? row - 1 : row),
     z,
   }
 }
@@ -220,6 +232,5 @@ export function tileBounds({ x, y, z }: Tile): BBox {
   const n = tileSize(z)
   if (![x, y].every((v) => Number.isInteger(v) && v >= 0 && v < n))
     throw new GisError('tile outside zoom level')
-  const lat = (v: number) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * v) / n))) * 180) / Math.PI
-  return [(360 * x) / n - 180, lat(y + 1), (360 * (x + 1)) / n - 180, lat(y)]
+  return [tileLongitude(x, n), tileLatitude(y + 1, n), tileLongitude(x + 1, n), tileLatitude(y, n)]
 }
