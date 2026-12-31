@@ -174,6 +174,27 @@ test('projected coordinates use XY order, preserve elevation and implement all U
   assert.throws(() => g.projection(4326, 3857)([0, 90]))
   assert.throws(() => g.projection(999999, 4326), /projection/)
 })
+test('UTM zone boundaries distinguish the west side from the meridian in both hemispheres', () => {
+  for (const [lat, base] of [
+    [45, 32600],
+    [-45, 32700],
+  ]) {
+    for (let zone = 1; zone < 60; zone++) {
+      const edge = zone * 6 - 180
+      // One representable step on either side of each internal zone boundary.
+      const step = edge === 0 ? Number.MIN_VALUE : 2 ** (Math.floor(Math.log2(Math.abs(edge))) - 52)
+      assert.equal(g.utmZone([edge - step, lat]), base + zone)
+      assert.equal(g.utmZone([edge, lat]), base + zone + 1)
+      assert.equal(g.utmZone([edge + step, lat]), base + zone + 1)
+    }
+    assert.equal(g.utmZone([-180, lat]), base + 1)
+    assert.equal(g.utmZone([180, lat]), base + 60)
+  }
+  assert.equal(g.utmZone([3 - 2 ** -51, 60]), 32631)
+  assert.equal(g.utmZone([3, 60]), 32632)
+  assert.equal(g.utmZone([-Number.MIN_VALUE, 75]), 32630)
+  assert.equal(g.utmZone([0, 75]), 32631)
+})
 test('projected dateline vertices round-trip to valid WGS84 positions including elevation', () => {
   for (const source of [3857, 32601, 32660]) {
     for (const lon of [-180, 180]) {

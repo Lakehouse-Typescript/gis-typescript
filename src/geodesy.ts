@@ -54,7 +54,10 @@ export function utmZone(p: Position): number {
   checkPosition(p, 'position', true)
   const [lon, lat] = p
   if (lat < -80 || lat > 84) throw new GisError('UTM covers latitudes from 80°S to 84°N')
-  let zone = Math.min(60, Math.floor((lon + 180) / 6) + 1)
+  // All zone edges are whole degrees. Adding 180 first can round a point
+  // just west of a meridian onto the meridian itself.
+  const degree = Math.floor(lon)
+  let zone = Math.min(60, Math.floor((degree + 180) / 6) + 1)
   if (lat >= 56 && lat < 64 && lon >= 3 && lon < 12) zone = 32
   if (lat >= 72 && lon >= 0 && lon < 42) zone = lon < 9 ? 31 : lon < 21 ? 33 : lon < 33 ? 35 : 37
   return (lat < 0 ? 32700 : 32600) + zone
