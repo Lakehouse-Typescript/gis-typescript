@@ -3,6 +3,7 @@ import { asFeatures, assertGeoJSON, bbox, feature, featureCollection, GisError, 
 import type { BBox, Feature, FeatureCollection, GeoJSON, Geometry, Polygon, Position } from './model.js'
 import { signedArea } from './geodesy.js'
 import { covers, locatePoint } from './topology.js'
+import { capacity, containingPoint, pack } from './rtree.js'
 import { readDBF, writeDBF } from './dbf.js'
 
 export interface Shapefile {
@@ -56,10 +57,23 @@ function polygons(rings: Position[][]): Geometry {
       holes.push({ area, ring: ring.reverse() })
     }
   }
+  // Avoid building a tree for small records or a handful of holes. Index only
+  // outer rings so attaching holes never changes a later lookup.
+  const tree =
+    shells.length > capacity && holes.length > capacity
+      ? pack(
+          shells.map(({ rings }, index) => ({
+            bounds: bbox({ type: 'LineString', coordinates: rings[0] })!,
+            index,
+          })),
+        )
+      : undefined
+
   // A multipart feature can contain islands. Attach each hole to its smallest enclosing shell.
   for (const hole of holes) {
     let owner: Shell | undefined
-    for (const shell of shells) {
+    const candidates = tree ? containingPoint(tree, hole.ring[0]).map((i) => shells[i]) : shells
+    for (const shell of candidates) {
       if (shell.area <= hole.area || (owner && shell.area >= owner.area)) {
         continue
       }

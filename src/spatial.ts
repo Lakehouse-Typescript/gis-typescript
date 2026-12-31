@@ -3,12 +3,12 @@ import { distance as geodesicDistance } from './geodesy.js'
 import type { BBox, Feature, Geometry, Point, Position, ShapeInput } from './model.js'
 import { matches, planarDistance, predicates } from './topology.js'
 import type { Predicate } from './topology.js'
+import { pack, type Node } from './rtree.js'
 
 type Layer<F extends Feature> = readonly F[] | { features: readonly F[] }
 function rows<F extends Feature>(layer: Layer<F>): readonly F[] {
   return 'features' in layer ? layer.features : layer
 }
-type Node = { bounds: BBox; index: number } | { bounds: BBox; children: Node[] }
 function intersectsBox(a: BBox, b: BBox, margin: number): boolean {
   // Subtract in the same direction as a distance calculation. Expanding the
   // query first can lose the last bit when the radius nearly cancels an axis.
@@ -38,35 +38,6 @@ function geographicLowerBound([lon, lat]: Position, [w, s, e, n]: BBox): number 
     cosLat(lat) * Math.min(cosLat(s), cosLat(n)) * Math.sin((dLon * rad) / 2) ** 2
   return Math.max(0, 12600000 * Math.asin(Math.sqrt(Math.min(h, 1))) - 1e-7)
 }
-function parent(children: Node[]): Node {
-  const bounds: BBox = [Infinity, Infinity, -Infinity, -Infinity]
-  for (const { bounds: b } of children) {
-    bounds[0] = Math.min(bounds[0], b[0])
-    bounds[1] = Math.min(bounds[1], b[1])
-    bounds[2] = Math.max(bounds[2], b[2])
-    bounds[3] = Math.max(bounds[3], b[3])
-  }
-  return { bounds, children }
-}
-
-/** Sort-tile-recursive packing keeps nearby feature envelopes in the same subtree. */
-function pack(nodes: Node[]): Node | undefined {
-  const capacity = 16
-  const byCenter = (axis: number) => (a: Node, b: Node) =>
-    a.bounds[axis] + a.bounds[axis + 2] - b.bounds[axis] - b.bounds[axis + 2]
-  while (nodes.length > capacity) {
-    const width = capacity * Math.ceil(Math.sqrt(nodes.length / capacity))
-    const next: Node[] = []
-    nodes.sort(byCenter(0))
-    for (let i = 0; i < nodes.length; i += width) {
-      const slice = nodes.slice(i, i + width).sort(byCenter(1))
-      for (let j = 0; j < slice.length; j += capacity) next.push(parent(slice.slice(j, j + capacity)))
-    }
-    nodes = next
-  }
-  return nodes.length ? parent(nodes) : undefined
-}
-
 type Candidate = { distance: number; node: Node; exact: boolean }
 class MinQueue {
   private items: Candidate[] = []

@@ -242,6 +242,23 @@ test('Shapefile holes on an island use the smallest enclosing shell', () => {
   }
 })
 
+test('Shapefile hole lookup preserves part order and includes shell edges across tree nodes', () => {
+  const parcels = Array.from({ length: 289 }, (_, i) => {
+    const index = (i * 73) % 289
+    const x = (index % 17) * 12
+    const y = Math.floor(index / 17) * 12
+    return [
+      g.envelope([x, y, x + 10, y + 10]).coordinates[0],
+      g.envelope([x + 2, y + 2, x + 8, y + 8]).coordinates[0].reverse(),
+    ]
+  })
+  // This island and the surrounding parcel both enclose the island's hole.
+  const island = [g.envelope([3, 3, 7, 7]).coordinates[0], g.envelope([4, 4, 6, 6]).coordinates[0].reverse()]
+  const touching = g.fromWKT('POLYGON ((-11 0,-1 0,-1 10,-11 10,-11 0),(-11 0,-10 2,-9 1,-11 0))')
+  const shape = g.multiPolygon([...parcels, island, touching.coordinates])
+  assert.deepEqual(g.readShapefile(g.writeShapefile(shape)).features[0].geometry, shape)
+})
+
 test('deleted DBF rows maintain alignment, prototype-looking attribute names stay data', () => {
   const rows = g.featureCollection([g.feature(xy, { constructor: 1 }), g.feature(xy, { constructor: 2 })])
   assert.throws(() => g.writeShapefile(rows), /identifiers/)
