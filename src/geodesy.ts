@@ -153,21 +153,29 @@ export function length(input: GeoJSON): number {
 
 /** Interpolate at a distance from the start of a line, clamping to the endpoints. */
 export function along(line: LineString, at: number, mode: 'geodesic' | 'planar' = 'geodesic'): Position {
-  let remaining = finite(at, 'distance')
+  finite(at, 'distance')
   const path = line.coordinates
-  if (remaining <= 0) return path[0].slice()
+  if (at <= 0) {
+    return path[0].slice()
+  }
+  let travelled = 0
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1],
       b = path[i]
     const segment = mode === 'geodesic' ? inverse(a, b) : null
     const d = segment?.distance ?? euclidean(a, b)
-    if (remaining === d) return b.slice()
-    if (remaining < d) {
+    // Sum in the same order as pathLength so measured vertices match exactly.
+    const end = travelled + d
+    if (at === end) {
+      return b.slice()
+    }
+    if (at < end) {
+      const remaining = at - travelled
       const t = remaining / d
       const p = a.map((x, i) => x + t * (b[i] - x))
       return segment ? [...destination(a, remaining, segment.initialBearing).slice(0, 2), ...p.slice(2)] : p
     }
-    remaining -= d
+    travelled = end
   }
   return path[path.length - 1].slice()
 }

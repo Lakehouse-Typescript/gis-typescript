@@ -130,6 +130,30 @@ test('path interpolation clamps, skips repeated vertices and interpolates Z', ()
   near(g.along(path, g.length(path) * 0.75)[0], 1.5)
   near(g.planarLength(line), 5)
 })
+test('along preserves the stored longitude and elevation at a measured dateline vertex', () => {
+  const stop = [-180, -40, 300]
+  const prefix = g.lineString([[160, -40, 100], [179, -40, 200], stop])
+  const route = g.lineString([...prefix.coordinates, [-178, -40, 400]])
+  const at = g.length(prefix)
+  for (const line of [prefix, route]) {
+    const position = g.along(line, at)
+    assert.deepEqual(position, stop)
+    assert.notEqual(position, stop)
+  }
+})
+test('along keeps the first elevation at a repeated planar vertex without snapping nearby distances', () => {
+  const prefix = g.lineString([
+    [0, 0, 0],
+    [1, 1, 100],
+    [8, 1, 200],
+  ])
+  const route = g.lineString([...prefix.coordinates, [8, 1, 800], [9, 1, 900]])
+  const at = g.planarLength(prefix)
+  const step = 2 ** -49 // One floating-point step at 7 + sqrt(2).
+  assert.deepEqual(g.along(route, at, 'planar'), [8, 1, 200])
+  assert.ok(g.along(route, at - step, 'planar')[0] < 8)
+  assert.ok(g.along(route, at + step, 'planar')[0] > 8)
+})
 test('areas use ring roles, preserve precision at large offsets and include all boundaries', () => {
   assert.equal(g.planarArea(ring), 48)
   assert.equal(g.planarArea(g.envelope([1e10, 1e10, 1e10 + 3, 1e10 + 4])), 12)

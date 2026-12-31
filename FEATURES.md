@@ -45,6 +45,8 @@ The origin marks the outer corner of the first pixel. Signed steps map columns a
 
 [GeographicLib](https://github.com/geographiclib/geographiclib-js) supplies ellipsoidal calculations. Area uses the smaller side of each ring, subtracting holes by ring order. Length includes polygon boundaries and hole boundaries. Measurements use horizontal coordinates. A geodesic circle samples destinations at equal azimuth intervals. Split dateline-crossing geometries into local parts for planar operations.
 
+To recover a vertex exactly with `along`, measure the line up to that vertex with `length` or, in planar mode, `planarLength`. If several vertices share that distance, `along` returns a copy of the first one, including its elevation.
+
 The CLI uses the source SRID or projection definition for `measure` and geographic distance joins. It transforms vertices to WGS84 for the calculation. Inputs such as plain GeoJSON use longitude and latitude by default. Use `measure --planar` for lengths and areas in the original coordinate units.
 
 ## Planar topology
