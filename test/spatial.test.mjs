@@ -4,6 +4,7 @@ import { SpatialIndex, spatialJoin, joinRows } from '../dist/spatial.js'
 import {
   bbox,
   point,
+  multiPoint,
   lineString,
   polygon,
   envelope,
@@ -11,6 +12,7 @@ import {
   featureCollection,
   geometryCollection,
 } from '../dist/model.js'
+import { planarLength } from '../dist/geodesy.js'
 import { matches, planarDistance } from '../dist/topology.js'
 
 const district = polygon([envelope([0, 0, 10, 10]).coordinates[0], envelope([4, 4, 6, 6]).coordinates[0]])
@@ -260,6 +262,120 @@ test('axis-aligned edges keep exact radius matches and source-order nearest ties
       pairs.map((pair) => pair.rightIndex),
       [0, 1],
     )
+  }
+})
+
+test('diagonal edges keep both sides of an inclusive radius and tie with the projected point', () => {
+  // Both segments pass through [30, 40]. The perpendicular offset [-12, 9] has length 15.
+  const targets = [
+    feature(
+      lineString([
+        [0, 0],
+        [51, 68],
+      ]),
+    ),
+    feature(
+      lineString([
+        [33, 44],
+        [0, 0],
+      ]),
+    ),
+    f(30, 40),
+  ]
+  const index = new SpatialIndex(targets)
+  const previous = 15 - 2 ** -49
+  for (const query of [
+    point([18, 49]),
+    multiPoint([
+      [100, 100],
+      [18, 49],
+    ]),
+  ]) {
+    for (const target of targets) {
+      assert.equal(planarDistance(query, target), 15)
+      assert.equal(planarDistance(target, query), 15)
+    }
+    assert.deepEqual(index.withinDistance(query, previous), [])
+    assert.deepEqual(index.nearest(query, { maxDistance: previous }), [])
+    assert.equal(index.nearest(query, { maxDistance: 15 })[0].index, 0)
+    const pairs = spatialJoin([feature(query)], index, { predicate: 'withinDistance', maxDistance: 15 })
+    assert.deepEqual(
+      pairs.map((pair) => pair.rightIndex),
+      [0, 1, 2],
+    )
+  }
+})
+
+test('a diagonal ties with its perpendicular foot even for non-integer lengths', () => {
+  const origin = point([0, 0])
+  for (const [x, y] of [
+    [1, 1],
+    [1, 5],
+    [0.5, 0.5],
+  ]) {
+    const foot = f(x, y)
+    const edge = feature(
+      lineString([
+        [x - y, y + x],
+        [x + y, y - x],
+      ]),
+    )
+    const index = new SpatialIndex([foot, edge])
+    assert.equal(planarDistance(origin, edge), planarDistance(origin, foot))
+    assert.equal(index.nearest(origin)[0].index, 0)
+  }
+})
+
+test('diagonal distances keep representable results at extreme coordinate scales', () => {
+  for (const size of [2 ** -700, 2 ** 700, Number.MAX_VALUE]) {
+    const diagonal = lineString([
+      [-size, -size],
+      [size, size],
+    ])
+    assert.equal(planarDistance(point([0, 0]), diagonal), 0)
+    const d = planarDistance(point([0, size]), diagonal)
+    assert.ok(Math.abs(d / size - Math.SQRT1_2) <= Number.EPSILON)
+  }
+})
+
+test('MultiPoint measures the closest member against edges, holes and empty parts', () => {
+  const edge = lineString([
+    [0, 0],
+    [25, 0],
+  ])
+  const query = multiPoint([[1, 7]])
+  assert.equal(planarDistance(query, edge), 7)
+  assert.equal(planarDistance(edge, query), 7)
+  assert.equal(planarDistance(multiPoint([]), edge), Infinity)
+  assert.equal(planarDistance(query, geometryCollection([])), Infinity)
+  const inHole = [5, 5]
+  assert.equal(planarDistance(multiPoint([[20, 20], inHole]), district), 1)
+  assert.equal(planarDistance(district, multiPoint([inHole, [2, 2]])), 0)
+})
+
+test('integer point distances agree across the point index, edges and path length', () => {
+  const origin = point([0, 0])
+  for (const [x, y, radius] of [
+    [20, 99, 101],
+    [21, 220, 221],
+  ]) {
+    const edge = lineString([
+      [x - y, y + x],
+      [x + y, y - x],
+    ])
+    const target = f(x, y)
+    const points = new SpatialIndex([target, f(radius, 0)])
+    const mixed = new SpatialIndex([feature(edge), target])
+    assert.equal(planarLength(lineString([origin.coordinates, [x, y]])), radius)
+    assert.equal(planarDistance(origin, target), radius)
+    assert.equal(planarDistance(origin, edge), radius)
+    for (const index of [points, mixed]) {
+      assert.equal(index.nearest(origin, { maxDistance: radius })[0].index, 0)
+      assert.deepEqual(
+        index.withinDistance(origin, radius).map((hit) => hit.distance),
+        [radius, radius],
+      )
+    }
   }
 })
 

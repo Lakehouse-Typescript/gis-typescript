@@ -1,5 +1,6 @@
 import { assertGeoJSON, bbox, checkBBox, checkPosition, finite, geometryOf, GisError } from './model.js'
 import { distance as geodesicDistance } from './geodesy.js'
+import { planarHypot } from './planar.js'
 import type { BBox, Feature, Geometry, Point, Position, ShapeInput } from './model.js'
 import { matches, planarDistance, predicates } from './topology.js'
 import type { Predicate } from './topology.js'
@@ -241,7 +242,7 @@ export class SpatialIndex<F extends Feature = Feature> {
           const d = origin
             ? geographicLowerBound(origin, child.bounds)
             : exactPoint
-              ? Math.hypot(child.bounds[0] - b[0], child.bounds[1] - b[1])
+              ? planarHypot(child.bounds[0] - b[0], child.bounds[1] - b[1])
               : lowerBound(child.bounds, b)
           if (!(d <= limit)) continue
           // Point envelopes already give the exact planar distance. A single nearest

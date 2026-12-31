@@ -2,7 +2,6 @@ import GeoJSONReader from 'jsts/org/locationtech/jts/io/GeoJSONReader.js'
 import GeoJSONWriter from 'jsts/org/locationtech/jts/io/GeoJSONWriter.js'
 import GeometryFactory from 'jsts/org/locationtech/jts/geom/GeometryFactory.js'
 import type JtsGeometry from 'jsts/org/locationtech/jts/geom/Geometry.js'
-import Distance from 'jsts/org/locationtech/jts/algorithm/Distance.js'
 import Orientation from 'jsts/org/locationtech/jts/algorithm/Orientation.js'
 import RelateOp from 'jsts/org/locationtech/jts/operation/relate/RelateOp.js'
 import OverlayOp from 'jsts/org/locationtech/jts/operation/overlay/OverlayOp.js'
@@ -29,6 +28,7 @@ import {
 } from './model.js'
 import type { BBox, GeoJSON, Geometry, MultiPolygon, Point, Polygon, Position, ShapeInput } from './model.js'
 import { signedArea } from './geodesy.js'
+import { distanceToSegment, planarHypot } from './planar.js'
 
 const reader = new GeoJSONReader(new GeometryFactory())
 const writer = new GeoJSONWriter()
@@ -222,26 +222,6 @@ export function isValid(obj: unknown): obj is GeoJSON {
   }
 }
 
-function distanceToSegment([x, y]: Position, [ax, ay]: Position, [bx, by]: Position): number {
-  if (ax === bx || ay === by) {
-    // The segment fills its bounding box. Avoid dividing by its squared length
-    // and multiplying back, which can move an exact match outside a radius.
-    const dx = Math.max(0, Math.min(ax, bx) - x, x - Math.max(ax, bx))
-    const dy = Math.max(0, Math.min(ay, by) - y, y - Math.max(ay, by))
-    return Math.hypot(dx, dy)
-  }
-  // Use the same distance as a point at either endpoint, including for ties.
-  const dx = bx - ax
-  const dy = by - ay
-  if ((x - ax) * dx + (y - ay) * dy <= 0) {
-    return Math.hypot(x - ax, y - ay)
-  }
-  if ((x - bx) * dx + (y - by) * dy >= 0) {
-    return Math.hypot(x - bx, y - by)
-  }
-  return Distance.pointToLinePerpendicular({ x, y }, { x: ax, y: ay }, { x: bx, y: by })
-}
-
 function distanceToPath(p: Position, path: Position[]): number {
   let best = Infinity
   for (let i = 1; i < path.length; i++) {
@@ -260,7 +240,7 @@ function distanceFromPoint(p: Position, geometry: Geometry): number {
   let best = Infinity
   for (const part of parts(geometry)) {
     if (part.type === 'Point') {
-      best = Math.min(best, Math.hypot(p[0] - part.coordinates[0], p[1] - part.coordinates[1]))
+      best = Math.min(best, planarHypot(p[0] - part.coordinates[0], p[1] - part.coordinates[1]))
     } else if (part.type === 'LineString') {
       best = Math.min(best, distanceToPath(p, part.coordinates))
     } else {
@@ -278,17 +258,34 @@ function distanceFromPoint(p: Position, geometry: Geometry): number {
   return best
 }
 
+function distanceFromMultiPoint(points: Position[], geometry: Geometry): number {
+  let best = Infinity
+  for (const p of points) {
+    best = Math.min(best, distanceFromPoint(p, geometry))
+    if (best === 0) {
+      break
+    }
+  }
+  return best
+}
+
 export function planarDistance(a: ShapeInput, b: ShapeInput): number {
   const g = geometryOf(a),
     h = geometryOf(b)
   if (g.type === 'Point' && h.type === 'Point') {
-    return Math.hypot(g.coordinates[0] - h.coordinates[0], g.coordinates[1] - h.coordinates[1])
+    return planarHypot(g.coordinates[0] - h.coordinates[0], g.coordinates[1] - h.coordinates[1])
   }
   if (g.type === 'Point') {
     return distanceFromPoint(g.coordinates, h)
   }
   if (h.type === 'Point') {
     return distanceFromPoint(h.coordinates, g)
+  }
+  if (g.type === 'MultiPoint') {
+    return distanceFromMultiPoint(g.coordinates, h)
+  }
+  if (h.type === 'MultiPoint') {
+    return distanceFromMultiPoint(h.coordinates, g)
   }
   const l = read(g),
     r = read(h)

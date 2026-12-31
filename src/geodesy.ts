@@ -1,5 +1,6 @@
 import GeographicLib from 'geographiclib-geodesic'
 import proj4 from 'proj4'
+import { planarHypot } from './planar.js'
 import { checkPosition, finite, GisError, mapPositions, parts, polygon, positions } from './model.js'
 import type { BBox, GeoJSON, LineString, Polygon, Position } from './model.js'
 
@@ -141,7 +142,7 @@ function pathLength(input: GeoJSON, metric: (a: Position, b: Position) => number
   return total
 }
 function euclidean(a: Position, b: Position): number {
-  return Math.hypot(b[0] - a[0], b[1] - a[1])
+  return planarHypot(b[0] - a[0], b[1] - a[1])
 }
 export function planarLength(input: GeoJSON): number {
   return pathLength(input, euclidean)
