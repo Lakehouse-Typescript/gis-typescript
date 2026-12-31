@@ -207,8 +207,46 @@ export function assertGeoJSON(value: unknown, options: ValidationOptions = {}): 
   visit(value, '$', 'any', 0)
 }
 
+function decodeGeoJSON(text: string): unknown {
+  // Skip the per-value reviver unless an object member could be a large integer.
+  if (!/:\s*-?\d{16,}\s*[,}]/.test(text)) {
+    return JSON.parse(text)
+  }
+
+  // JSON.parse has already rounded the number. Keep the original token until we
+  // know which objects are features, since properties can have their own "id".
+  const ids = new WeakMap<object, string>()
+  function capture(this: object, key: string, value: unknown, context?: { source?: string }) {
+    if (
+      key === 'id' &&
+      typeof value === 'number' &&
+      !Number.isSafeInteger(value) &&
+      context?.source &&
+      /^-?\d+$/.test(context.source)
+    ) {
+      ids.set(this, context.source)
+    }
+    return value
+  }
+  const obj: unknown = JSON.parse(text, capture)
+  function restore(row: unknown) {
+    if (isObject(row) && row.type === 'Feature') {
+      const id = ids.get(row)
+      if (id !== undefined) {
+        row.id = id
+      }
+    }
+  }
+  if (isObject(obj) && obj.type === 'FeatureCollection' && Array.isArray(obj.features)) {
+    obj.features.forEach(restore)
+  } else {
+    restore(obj)
+  }
+  return obj
+}
+
 export function parseGeoJSON(text: string, options?: ValidationOptions): GeoJSON {
-  const obj: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
+  const obj = decodeGeoJSON(text.replace(/^\uFEFF/, ''))
   assertGeoJSON(obj, options)
   return obj
 }

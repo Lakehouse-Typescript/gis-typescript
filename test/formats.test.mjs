@@ -146,6 +146,37 @@ test('a geometry-only CSV keeps null shapes separate from blank lines', () => {
   }
 })
 
+test('GeoJSON and record streams keep adjacent large integer feature IDs distinct', async () => {
+  const ids = [
+    '-9223372036854775808',
+    '-9007199254740993',
+    Number.MIN_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER,
+    '9007199254740992',
+    '9007199254740993',
+    '9223372036854775807',
+  ]
+  const rows = ids.map((id) => '{"id":' + id + ',"type":"Feature","geometry":null,"properties":{}}')
+  const expected = ids.map((id) => g.feature(null, {}, id))
+  const collection = '{"type":"FeatureCollection","features":[' + rows.join(',') + ']}'
+  assert.deepEqual(g.parseGeoJSON(collection), g.featureCollection(expected))
+  for (const format of ['ndjson', 'geojsonseq']) {
+    const text = rows.map((row) => (format === 'geojsonseq' ? '\x1e' : '') + row + '\n').join('')
+    assert.deepEqual(await Array.fromAsync(g.readFeatures(text, { format })), expected)
+  }
+})
+
+test('only feature IDs written as integer literals get the exact string representation', () => {
+  const text = String.raw`{"type":"Feature","i\u0064":9007199254740993,
+    "geometry":{"type":"Point","coordinates":[9007199254740993,0]},
+    "properties":{"type":"Feature","id":9007199254740993},"extra":{"id":9007199254740993}}`
+  assert.deepEqual(g.parseGeoJSON(text), { ...JSON.parse(text), id: '9007199254740993' })
+  for (const token of ['"0007"', '42', '1.25', '1e20', '9007199254740993.0']) {
+    const input = text.replace('9007199254740993', token)
+    assert.deepEqual(g.parseGeoJSON(input), JSON.parse(input))
+  }
+})
+
 test('sequence reader handles split UTF-8, CRLF, blank lines and pretty printed records', async () => {
   const a = g.feature(xy, { name: '東京 🌍' }, 0),
     b = g.feature(null, null)

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { execFileSync } from 'node:child_process'
 import { listGeoPackageLayers, readGeoPackage, writeGeoPackage } from 'gis-typescript/geopackage'
-import { feature, featureCollection, point, geometryCollection, envelope } from 'gis-typescript'
+import { feature, featureCollection, point, geometryCollection, envelope, parseGeoJSON } from 'gis-typescript'
 
 function temp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'gis-gpkg-'))
@@ -89,6 +89,19 @@ test('large signed 64-bit keys and attributes survive SQLite, GeoJSON and a seco
   } finally {
     check.close()
   }
+})
+
+test('unquoted 64-bit GeoJSON IDs survive a GeoPackage round trip', (t) => {
+  const { path } = temp(t)
+  const data = parseGeoJSON(`{"type":"FeatureCollection","features":[
+    {"type":"Feature","id":9007199254740992,"geometry":null,"properties":{}},
+    {"type":"Feature","id":9007199254740993,"geometry":null,"properties":{}}
+  ]}`)
+  writeGeoPackage(path, [{ name: 'sites', data }])
+  assert.deepEqual(
+    readGeoPackage(path).data.features.map((f) => f.id),
+    ['9007199254740992', '9007199254740993'],
+  )
 })
 
 test('GeoPackage validates integer ranges and preserves numeric-looking text fields', (t) => {
