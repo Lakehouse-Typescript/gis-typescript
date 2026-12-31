@@ -40,6 +40,16 @@ function geographicLowerBound([lon, lat]: Position, [w, s, e, n]: BBox): number 
   return Math.max(0, 12600000 * Math.asin(Math.sqrt(Math.min(h, 1))) - 1e-7)
 }
 type Candidate = { distance: number; node: Node; exact: boolean }
+// A branch bounds both parts of the result order. No descendant can have a
+// smaller distance, or an earlier source row at the same distance.
+function before(a: Candidate, b: Candidate): boolean {
+  return a.distance < b.distance || (a.distance === b.distance && a.node.index < b.node.index)
+}
+
+function singleLocation(bounds: BBox): boolean {
+  return bounds[0] === bounds[2] && bounds[1] === bounds[3]
+}
+
 class MinQueue {
   private items: Candidate[] = []
   get size() {
@@ -49,7 +59,9 @@ class MinQueue {
     let i = this.items.length
     while (i > 0) {
       const parent = (i - 1) >> 1
-      if (this.items[parent].distance <= item.distance) break
+      if (!before(item, this.items[parent])) {
+        break
+      }
       this.items[i] = this.items[parent]
       i = parent
     }
@@ -58,12 +70,18 @@ class MinQueue {
   pop(): Candidate {
     const first = this.items[0],
       tail = this.items.pop()!
-    if (!this.size) return first
+    if (!this.size) {
+      return first
+    }
     let i = 0
     while (2 * i + 1 < this.size) {
       let child = 2 * i + 1
-      if (child + 1 < this.size && this.items[child + 1].distance < this.items[child].distance) child++
-      if (this.items[child].distance >= tail.distance) break
+      if (child + 1 < this.size && before(this.items[child + 1], this.items[child])) {
+        child++
+      }
+      if (!before(this.items[child], tail)) {
+        break
+      }
       this.items[i] = this.items[child]
       i = child
     }
@@ -151,12 +169,17 @@ export class SpatialIndex<F extends Feature = Feature> {
     while (stack.length) {
       const node = stack.pop()!
       const overlaps = intersectsBox(node.bounds, bounds, margin)
-      if (!overlaps && predicate !== 'disjoint') continue
-      if ('index' in node) {
+      if (!overlaps && predicate !== 'disjoint') {
+        continue
+      }
+      if (node.children) {
+        stack.push(...node.children)
+      } else {
         // Separate envelopes prove disjointness. Overlapping envelopes need an exact test.
-        if (!query || !overlaps || matches(query, this.#features[node.index], predicate))
+        if (!query || !overlaps || matches(query, this.#features[node.index], predicate)) {
           hits.push(node.index)
-      } else stack.push(...node.children)
+        }
+      }
     }
     return hits.sort((a, b) => a - b)
   }
@@ -216,60 +239,86 @@ export class SpatialIndex<F extends Feature = Feature> {
     query: ShapeInput,
     { k = 1, maxDistance = Infinity, metric = 'planar' }: NearestOptions,
   ): Ranked[] {
-    let limit = maxDistance
     const b = bbox(query)
-    if (!b) return []
+    if (!b) {
+      return []
+    }
     const geometry = geometryOf(query)
     let origin: Position | undefined
     if (metric === 'geodesic') {
-      if (!this.#geographicPoints || geometry.type !== 'Point')
+      if (!this.#geographicPoints || geometry.type !== 'Point') {
         throw new GisError('geodesic queries require WGS84 point layers')
+      }
       checkPosition(geometry.coordinates, 'query', true)
       origin = geometry.coordinates
     }
-    if (!this.#root) return []
+    if (!this.#root) {
+      return []
+    }
     const planarPoints = !origin && this.#points && geometry.type === 'Point'
-    let closest = -1
+    let limit = maxDistance
+    let closest = Infinity
     const queue = new MinQueue()
     const results: Ranked[] = []
+    function offer(node: Node, distance: number, exact: boolean) {
+      if (!(distance <= limit)) {
+        return
+      }
+      // One exact neighbor can tighten the cutoff without another heap entry.
+      if (exact && k === 1) {
+        if (distance < limit || node.index < closest) {
+          closest = node.index
+          limit = distance
+        }
+      } else {
+        queue.add({ node, distance, exact })
+      }
+    }
+    const expand = (children: Node[]) => {
+      for (const child of children) {
+        const bounds = child.bounds
+        if (planarPoints && singleLocation(bounds)) {
+          offer(child, planarHypot(bounds[0] - b[0], bounds[1] - b[1]), true)
+        } else {
+          const d = origin ? geographicLowerBound(origin, bounds) : lowerBound(bounds, b)
+          offer(child, d, false)
+        }
+      }
+    }
+
     queue.add({ node: this.#root, distance: 0, exact: false })
     while (queue.size) {
       const { node, distance, exact } = queue.pop()
-      if (distance > limit) break
-      if ('children' in node) {
-        for (const child of node.children) {
-          const exactPoint = planarPoints && 'index' in child
-          const d = origin
-            ? geographicLowerBound(origin, child.bounds)
-            : exactPoint
-              ? planarHypot(child.bounds[0] - b[0], child.bounds[1] - b[1])
-              : lowerBound(child.bounds, b)
-          if (!(d <= limit)) continue
-          // Point envelopes already give the exact planar distance. A single nearest
-          // neighbor can tighten the bound immediately without queueing every leaf.
-          if (exactPoint && k === 1) {
-            if (d < limit || closest < 0 || child.index < closest) {
-              closest = child.index
-              limit = d
-            }
-          } else queue.add({ node: child, distance: d, exact: exactPoint })
+      if (distance > limit || (distance === limit && node.index >= closest)) {
+        break
+      }
+      if (exact) {
+        if (node.children) {
+          // A point layer can have an entire branch at one XY location.
+          for (const child of node.children) {
+            queue.add({ node: child, distance, exact: true })
+          }
+        } else {
+          results.push({ index: node.index, distance })
+          if (results.length === k) {
+            break
+          }
         }
-      } else if (!exact) {
+      } else if (node.children && !(origin && singleLocation(node.bounds))) {
+        expand(node.children)
+      } else {
+        // All points in a single-location branch share the same geodesic distance.
         const candidate = this.#features[node.index]
         const d = origin
           ? geodesicDistance(origin, (candidate.geometry as Point).coordinates)
           : planarDistance(query, candidate)
-        if (d <= limit) queue.add({ node, distance: d, exact: true })
-      } else {
-        results.push({ index: node.index, distance })
-        // Resolve ties by source order even when several branches have the same lower bound.
-        if (results.length === k) limit = distance
+        offer(node, d, true)
       }
     }
-    if (closest >= 0) {
+    if (closest !== Infinity) {
       return [{ index: closest, distance: limit }]
     }
-    return results.sort((a, b) => a.distance - b.distance || a.index - b.index).slice(0, k)
+    return results
   }
 
   // Give joins access to the ordered row indices without exposing the snapshot.

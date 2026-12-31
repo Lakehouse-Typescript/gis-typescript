@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import GeographicLib from 'geographiclib-geodesic'
 import { SpatialIndex, spatialJoin, joinRows } from '../dist/spatial.js'
 import {
   bbox,
@@ -12,7 +13,7 @@ import {
   featureCollection,
   geometryCollection,
 } from '../dist/model.js'
-import { planarLength } from '../dist/geodesy.js'
+import { distance, planarLength } from '../dist/geodesy.js'
 import { matches, planarDistance } from '../dist/topology.js'
 
 const district = polygon([envelope([0, 0, 10, 10]).coordinates[0], envelope([4, 4, 6, 6]).coordinates[0]])
@@ -116,6 +117,60 @@ test('point layers use XY coordinates and resolve equal distances across branche
     assert.equal(tree.nearest(q, { maxDistance: x })[0].distance, x)
   }
 })
+test('coincident sites share one geodesic calculation but keep their own rows and elevations', (t) => {
+  const sites = Array.from({ length: 4096 }, (_, i) => feature(point([13, 52, i])))
+  const index = new SpatialIndex([feature(null), ...sites])
+  const q = point([14, 53])
+  const maxDistance = distance(q.coordinates, [13, 52])
+  const inverse = t.mock.method(GeographicLib.Geodesic.WGS84, 'Inverse')
+  const hits = index.nearest(q, { k: 5, maxDistance, metric: 'geodesic' })
+  assert.equal(inverse.mock.callCount(), 1)
+  assert.deepEqual(
+    hits,
+    sites.slice(0, 5).map((site, i) => ({ index: i + 1, feature: site, distance: maxDistance })),
+  )
+  assert.deepEqual(index.nearest(q, { maxDistance: maxDistance - 1, metric: 'geodesic' }), [])
+})
+
+test('nearest merges tied branches by original row across gaps and an inclusive cutoff', () => {
+  const rows = Array.from({ length: 1024 }, (_, i) => {
+    if (i % 7 === 0) {
+      return feature(null)
+    }
+    return f(i % 2 ? 1 : -1, 0)
+  })
+  const ties = rows.flatMap((row, i) => (row.geometry ? [i] : []))
+  const closest = rows.length
+  rows.push(f(0, 0))
+  const index = new SpatialIndex(rows)
+  const q = point([0, 0])
+  for (const metric of ['planar', 'geodesic']) {
+    const maxDistance = metric === 'planar' ? 1 : distance([0, 0], [1, 0])
+    for (const k of [1, 2, 19, 300, rows.length]) {
+      const hits = index.nearest(q, { metric, maxDistance, k })
+      assert.deepEqual(
+        hits.map((hit) => hit.index),
+        [closest, ...ties].slice(0, k),
+      )
+    }
+    const hits = index.withinDistance(q, maxDistance, metric)
+    assert.deepEqual(
+      hits.map((hit) => hit.index),
+      [...ties, closest],
+    )
+  }
+})
+
+test('overlapping envelopes still need an exact match before a zero-distance tie can stop the join', () => {
+  const rows = Array.from({ length: 512 }, (_, i) => feature(envelope([-i - 1, 0, 12, 12])))
+  rows.unshift(feature(district))
+  const result = spatialJoin([f(5, 5)], rows, { predicate: 'nearest', maxDistance: 0, k: 3 })
+  assert.deepEqual(
+    result.map((pair) => pair.rightIndex),
+    [1, 2, 3],
+  )
+})
+
 test('left, inner, nearest and radius joins preserve cardinality and both property sets', () => {
   const left = featureCollection([f(0, 1, 0), f(10, 1, 1), f(20, 2, 2), feature(null, null, 3)])
   const right = new SpatialIndex(zones)
@@ -173,8 +228,7 @@ test('seeded multi-level index agrees with exhaustive search for envelopes, dist
   }
 })
 
-test('geodesic joins use ellipsoidal metres and wrap at the dateline and poles', async () => {
-  const { distance } = await import('gis-typescript')
+test('geodesic joins use ellipsoidal metres and wrap at the dateline and poles', () => {
   const options = { metric: 'geodesic' }
   const sites = [f(-179.9, 0), f(175, 0), f(45, 90), f(-130, 90)]
   const index = new SpatialIndex(sites),

@@ -1,17 +1,24 @@
 import type { BBox, Position } from './model.js'
 
 export const capacity = 16
-export type Node = { bounds: BBox; index: number } | { bounds: BBox; children: Node[] }
+export interface Node {
+  bounds: BBox
+  /** Source row for a leaf, or the earliest source row in a branch. */
+  index: number
+  children?: Node[]
+}
 
 function parent(children: Node[]): Node {
   const bounds: BBox = [Infinity, Infinity, -Infinity, -Infinity]
-  for (const { bounds: b } of children) {
+  let index = Infinity
+  for (const { bounds: b, index: row } of children) {
+    index = Math.min(index, row)
     bounds[0] = Math.min(bounds[0], b[0])
     bounds[1] = Math.min(bounds[1], b[1])
     bounds[2] = Math.max(bounds[2], b[2])
     bounds[3] = Math.max(bounds[3], b[3])
   }
-  return { bounds, children }
+  return { bounds, index, children }
 }
 
 /** Sort-tile-recursive packing keeps nearby feature envelopes in the same subtree. */
@@ -41,10 +48,10 @@ export function containingPoint(root: Node, [x, y]: Position): number[] {
     if (x < west || x > east || y < south || y > north) {
       continue
     }
-    if ('index' in node) {
-      hits.push(node.index)
-    } else {
+    if (node.children) {
       stack.push(...node.children)
+    } else {
+      hits.push(node.index)
     }
   }
   return hits.sort((a, b) => a - b)
