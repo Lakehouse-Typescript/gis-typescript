@@ -114,9 +114,36 @@ export interface NearestOptions {
   metric?: DistanceMetric
 }
 
-function radius(value: number): number {
-  if (finite(value, 'maxDistance') < 0) throw new GisError('expected a non-negative distance')
-  return value
+type Ranked = { index: number; distance: number }
+let prepareIndexJoin: <F extends Feature>(index: SpatialIndex<F>, options: JoinOptions) => JoinLookup<F>
+
+function checkPredicate(predicate: Predicate = 'intersects') {
+  if (!predicates.includes(predicate)) {
+    throw new GisError('unknown spatial predicate ' + predicate)
+  }
+}
+
+function checkRadius(maxDistance: number) {
+  if (finite(maxDistance, 'maxDistance') < 0) {
+    throw new GisError('expected a non-negative distance')
+  }
+}
+
+function checkMetric(metric: DistanceMetric = 'planar') {
+  if (metric !== 'planar' && metric !== 'geodesic') {
+    throw new GisError('unknown distance metric')
+  }
+}
+
+function checkedNearest({ k = 1, maxDistance, metric = 'planar' }: NearestOptions) {
+  if (!Number.isSafeInteger(k) || k < 1) {
+    throw new GisError('expected a positive integer k')
+  }
+  if (maxDistance !== undefined) {
+    checkRadius(maxDistance)
+  }
+  checkMetric(metric)
+  return { k, maxDistance, metric }
 }
 
 /** A packed, read-only spatial snapshot. All result indices refer to the original row order. */
@@ -161,8 +188,14 @@ export class SpatialIndex<F extends Feature = Feature> {
     }
     return hits.sort((a, b) => a - b)
   }
+  #copy(index: number): F {
+    return structuredClone(this.#features[index])
+  }
   #hit(index: number): Hit<F> {
-    return { index, feature: structuredClone(this.#features[index]) }
+    return { index, feature: this.#copy(index) }
+  }
+  #neighbor({ index, distance }: Ranked): Neighbor<F> {
+    return { index, feature: this.#copy(index), distance }
   }
   /** Bounding-box candidates in input order. */
   search(bounds: BBox): Hit<F>[] {
@@ -171,35 +204,47 @@ export class SpatialIndex<F extends Feature = Feature> {
   }
   /** Evaluate predicate(query, candidate) after the envelope filter. */
   query(query: ShapeInput, predicate: Predicate = 'intersects'): Hit<F>[] {
-    if (!predicates.includes(predicate)) throw new GisError('unknown spatial predicate ' + predicate)
+    checkPredicate(predicate)
+    return this.#query(query, predicate).map((i) => this.#hit(i))
+  }
+  #query(query: ShapeInput, predicate: Predicate = 'intersects'): number[] {
     const bounds = bbox(query)
-    if (!bounds || !this.#root) return []
-    return this.#search(bounds, query, predicate).map((i) => this.#hit(i))
+    return bounds && this.#root ? this.#search(bounds, query, predicate) : []
   }
   withinDistance(query: ShapeInput, maxDistance: number, metric: DistanceMetric = 'planar'): Neighbor<F>[] {
-    const d = radius(maxDistance)
-    if (metric === 'geodesic')
-      return this.nearest(query, { k: Math.max(1, this.size), maxDistance: d, metric }).sort(
+    checkRadius(maxDistance)
+    checkMetric(metric)
+    return this.#withinDistance(query, maxDistance, metric).map((hit) => this.#neighbor(hit))
+  }
+  #withinDistance(query: ShapeInput, d: number, metric: DistanceMetric = 'planar'): Ranked[] {
+    if (metric === 'geodesic') {
+      return this.#nearest(query, { k: Math.max(1, this.size), maxDistance: d, metric }).sort(
         (a, b) => a.index - b.index,
       )
-    if (metric !== 'planar') throw new GisError('unknown distance metric')
+    }
     const b = bbox(query)
-    if (!b) return []
-    const result: Neighbor<F>[] = []
+    if (!b) {
+      return []
+    }
+    const result: Ranked[] = []
     const margin = Math.max(normalDistance, d * (1 + tolerance))
-    for (const i of this.#search(b, undefined, 'intersects', margin)) {
-      const distance = planarDistance(query, this.#features[i])
-      if (distance <= d) result.push({ ...this.#hit(i), distance })
+    for (const index of this.#search(b, undefined, 'intersects', margin)) {
+      const distance = planarDistance(query, this.#features[index])
+      if (distance <= d) {
+        result.push({ index, distance })
+      }
     }
     return result
   }
   /** Best-first search refines each leaf with its true geometry distance. */
   nearest(query: ShapeInput, options: NearestOptions = {}): Neighbor<F>[] {
-    const k = options.k ?? 1
-    if (!Number.isSafeInteger(k) || k < 1) throw new GisError('expected a positive integer k')
-    let limit = options.maxDistance === undefined ? Infinity : radius(options.maxDistance)
-    const metric = options.metric ?? 'planar'
-    if (metric !== 'planar' && metric !== 'geodesic') throw new GisError('unknown distance metric')
+    return this.#nearest(query, checkedNearest(options)).map((hit) => this.#neighbor(hit))
+  }
+  #nearest(
+    query: ShapeInput,
+    { k = 1, maxDistance = Infinity, metric = 'planar' }: NearestOptions,
+  ): Ranked[] {
+    let limit = maxDistance
     const b = bbox(query)
     if (!b) return []
     const geometry = geometryOf(query)
@@ -214,7 +259,7 @@ export class SpatialIndex<F extends Feature = Feature> {
     const planarPoints = !origin && this.#points && geometry.type === 'Point'
     let closest = -1
     const queue = new MinQueue()
-    const results: { index: number; distance: number }[] = []
+    const results: Ranked[] = []
     queue.add({ node: this.#root, distance: 0, exact: false })
     while (queue.size) {
       const { node, distance, exact } = queue.pop()
@@ -249,11 +294,35 @@ export class SpatialIndex<F extends Feature = Feature> {
         if (results.length === k) limit = distance
       }
     }
-    if (closest >= 0) return [{ ...this.#hit(closest), distance: limit }]
-    return results
-      .sort((a, b) => a.distance - b.distance || a.index - b.index)
-      .slice(0, k)
-      .map(({ index, distance }) => ({ ...this.#hit(index), distance }))
+    if (closest >= 0) {
+      return [{ index: closest, distance: limit }]
+    }
+    return results.sort((a, b) => a.distance - b.distance || a.index - b.index).slice(0, k)
+  }
+
+  // Give joins access to the ordered row indices without exposing the snapshot.
+  static {
+    prepareIndexJoin = (index, options) => {
+      if ('metric' in options && options.metric === 'geodesic' && !index.#geographicPoints) {
+        throw new GisError('geodesic queries require WGS84 point layers')
+      }
+      const neighbor = (hit: Ranked) => index.#copy(hit.index)
+      if (options.predicate === 'nearest') {
+        return joinMatches(options.how, (row) => index.#nearest(row, options), neighbor)
+      }
+      if (options.predicate === 'withinDistance') {
+        return joinMatches(
+          options.how,
+          (row) => index.#withinDistance(row, options.maxDistance, options.metric),
+          neighbor,
+        )
+      }
+      return joinMatches(
+        options.how,
+        (row) => index.#query(row, options.predicate),
+        (i) => index.#copy(i),
+      )
+    }
   }
 }
 
@@ -286,18 +355,43 @@ export interface PlanarIndex<R> {
 }
 
 export type JoinTarget<R> = Layer<R & Feature> | SpatialIndex<R & Feature> | PlanarIndex<R>
-type JoinHit<R> = IndexedItem<R> | Hit<R & Feature>
-type Lookup<R> = (row: Feature) => readonly JoinHit<R>[]
+type JoinLookup<R> = <L>(left: L, leftIndex: number, query: Feature) => Generator<Joined<L, R>>
 
-function lookup<R>(right: JoinTarget<R>, options: JoinOptions): Lookup<R> {
-  if (options.how !== undefined && options.how !== 'left' && options.how !== 'inner') {
+// Capture the validated values once, before requesting a row from the source.
+function checkedJoinOptions(options: JoinOptions): JoinOptions {
+  const { how, predicate } = options
+  if (how !== undefined && how !== 'left' && how !== 'inner') {
     throw new GisError('expected left or inner join')
   }
+  if (predicate === 'nearest') {
+    return { how, predicate, ...checkedNearest(options) }
+  }
+  if ('k' in options && options.k !== undefined) {
+    throw new GisError('k requires nearest')
+  }
+  if (predicate === 'withinDistance') {
+    const { maxDistance, metric } = options
+    checkRadius(maxDistance)
+    checkMetric(metric)
+    return { how, predicate, maxDistance, metric }
+  }
+  checkPredicate(predicate)
+  if ('maxDistance' in options && options.maxDistance !== undefined) {
+    throw new GisError('maxDistance requires a distance predicate')
+  }
+  if ('metric' in options && options.metric !== undefined) {
+    throw new GisError('metric requires a distance predicate')
+  }
+  return { how, predicate }
+}
+
+function prepareJoin<R>(right: JoinTarget<R>, input: JoinOptions): JoinLookup<R> {
+  const options = checkedJoinOptions(input)
   if ('nearestK' in right) {
     if ('metric' in options && options.metric !== undefined && options.metric !== 'planar') {
       throw new GisError('external indices use planar distances')
     }
-    return ({ geometry }) => {
+    const find = ({ geometry }: Feature) => {
       if (geometry === null || (options.predicate === 'disjoint' && !bbox(geometry))) {
         return []
       }
@@ -310,33 +404,32 @@ function lookup<R>(right: JoinTarget<R>, options: JoinOptions): Lookup<R> {
       }
       return right.query(geometry, options.predicate)
     }
+    return joinMatches(options.how, find, (hit) => hit.item)
   }
   const index = right instanceof SpatialIndex ? right : new SpatialIndex(right)
-  if (options.predicate === 'nearest') {
-    return (row) => index.nearest(row, options)
-  }
-  if (options.predicate === 'withinDistance') {
-    return (row) => index.withinDistance(row, options.maxDistance, options.metric)
-  }
-  return (row) => index.query(row, options.predicate)
+  return prepareIndexJoin(index, options)
 }
 
-function* joinOne<L, R>(
-  left: L,
-  leftIndex: number,
-  hits: readonly JoinHit<R>[],
-  outer: boolean,
-): Generator<Joined<L, R>> {
-  if (outer && hits.length === 0) {
-    yield { left, leftIndex, right: null, rightIndex: null }
-  }
-  for (const hit of hits) {
-    const right = 'item' in hit ? hit.item : hit.feature
-    const pair: Joined<L, R> = { left, leftIndex, right, rightIndex: hit.index }
-    if ('distance' in hit && typeof hit.distance === 'number') {
-      pair.distance = hit.distance
+// Fix membership, order and distances before yielding the mutable left row.
+// Copy each right feature only when the consumer asks for its pair.
+function joinMatches<T extends number | { index: number; distance?: number }, R>(
+  how: JoinOptions['how'],
+  find: (query: Feature) => readonly T[],
+  resolve: (match: T) => R,
+): JoinLookup<R> {
+  return function* joinOne<L>(left: L, leftIndex: number, query: Feature) {
+    const hits = find(query)
+    if (how === 'left' && hits.length === 0) {
+      yield { left, leftIndex, right: null, rightIndex: null }
     }
-    yield pair
+    for (const hit of hits) {
+      const rightIndex = typeof hit === 'number' ? hit : hit.index
+      const pair: Joined<L, R> = { left, leftIndex, right: resolve(hit), rightIndex }
+      if (typeof hit !== 'number' && typeof hit.distance === 'number') {
+        pair.distance = hit.distance
+      }
+      yield pair
+    }
   }
 }
 
@@ -346,10 +439,10 @@ export function* joinRows<L extends Feature, R = Feature>(
   right: JoinTarget<R>,
   options: JoinOptions = {},
 ): Generator<Joined<L, R>> {
-  const find = lookup(right, options)
+  const joinOne = prepareJoin(right, options)
   let i = 0
   for (const row of left) {
-    yield* joinOne(row, i++, find(row), options.how === 'left')
+    yield* joinOne(row, i++, row)
   }
 }
 
@@ -412,14 +505,14 @@ export async function* joinStream<L, R = Feature>(
     geometryColumn === undefined
       ? options.getGeometry
       : columnGeometry<L>(geometryColumn, 'nearestK' in right)
-  const find = lookup(right, options)
+  const joinOne = prepareJoin(right, options)
   let i = 0
   for await (const row of left) {
     signal?.throwIfAborted()
     const query: Feature = getGeometry
       ? { type: 'Feature', geometry: getGeometry(row, i), properties: null }
       : (row as Feature)
-    for (const pair of joinOne(row, i++, find(query), options.how === 'left')) {
+    for (const pair of joinOne(row, i++, query)) {
       yield pair
       signal?.throwIfAborted()
     }

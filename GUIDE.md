@@ -83,6 +83,15 @@ The join consumes one site and all of its matches before requesting the next
 site. Breaking the loop closes the source iterator. For cancellation during
 reads, pass the same `signal` to `streamGeoParquet` and `joinStream`.
 
+With the built-in `SpatialIndex`, `joinRows` and `joinStream` keep the ordered
+indices and distances for the current site. They copy each matching feature
+as you read its pair. If you stop after the first pair, the remaining matches
+need no feature copies.
+
+All three join methods check options before reading the first site, even for
+an empty input. Use `k` only with `nearest`. Use `metric` and `maxDistance` only
+with `nearest` or `withinDistance`. To change options, start a new join.
+
 For rows from `streamGeoParquetRows` or GeoArrow's `iterGeometryRows`,
 set `geometryColumn: 'site'` to select a decoded column. For a computed
 geometry, pass `getGeometry: row => point([row.x, row.y])` instead. The

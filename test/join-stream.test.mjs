@@ -60,6 +60,89 @@ test('cancellation between overlapping hits releases the input without pulling a
   await assert.rejects(joinStream([], areas, { signal: controller.signal }).next(), { name: 'AbortError' })
 })
 
+test('built-in joins copy only consumed matches and keep the indexed features isolated', async (t) => {
+  const index = new SpatialIndex(Array.from({ length: 64 }, (_, id) => feature(point([0, 0]), { id })))
+  const clone = t.mock.method(globalThis, 'structuredClone')
+  for (const options of [
+    { predicate: 'intersects' },
+    { predicate: 'disjoint' },
+    { predicate: 'withinDistance', maxDistance: 0 },
+    { predicate: 'nearest', k: 64 },
+    { predicate: 'withinDistance', maxDistance: 0, metric: 'geodesic' },
+    { predicate: 'nearest', k: 64, metric: 'geodesic' },
+  ]) {
+    const left = [options.predicate === 'disjoint' ? features[2] : features[0]]
+    const copies = clone.mock.callCount()
+    const sync = joinRows(left, index, options)
+    const first = sync.next().value
+    assert.equal(first.rightIndex, 0)
+    assert.equal(clone.mock.callCount(), copies + 1)
+    first.right.properties.id = -1
+    sync.return()
+
+    const controller = new AbortController()
+    const stream = joinStream(left, index, { ...options, signal: controller.signal })
+    assert.equal((await stream.next()).value.right.properties.id, 0)
+    assert.equal((await stream.next()).value.right.properties.id, 1)
+    controller.abort()
+    await assert.rejects(stream.next(), { name: 'AbortError' })
+    assert.equal(clone.mock.callCount(), copies + 3)
+  }
+})
+
+test('changing a yielded row leaves the remaining distances and join settings intact', async () => {
+  const left = [feature(point([0, 0])), feature(point([1, 0]))]
+  const right = [feature(point([2, 0])), feature(point([4, 0]))]
+  const options = { predicate: 'nearest', k: 2 }
+  const stream = joinStream(left, right, options)
+  const first = (await stream.next()).value
+  assert.equal(first.distance, 2)
+  first.left.geometry.coordinates[0] = 100
+  options.k = 1
+  const rest = await Array.fromAsync(stream)
+  assert.deepEqual(
+    rest.map(({ leftIndex, rightIndex, distance }) => [leftIndex, rightIndex, distance]),
+    [
+      [0, 1, 4],
+      [1, 0, 1],
+      [1, 1, 3],
+    ],
+  )
+})
+
+test('invalid joins fail before reading the left side, even when it is empty', async () => {
+  const external = {
+    query: () => assert.fail('unexpected query'),
+    nearestK: () => assert.fail('unexpected nearest'),
+    withinDistance: () => assert.fail('unexpected radius'),
+  }
+  const unread = {
+    [Symbol.asyncIterator]: () => assert.fail('unexpected read'),
+  }
+  for (const target of [areas, new SpatialIndex(areas), external]) {
+    for (const [options, error] of [
+      [{ predicate: 'invalid' }, /unknown spatial predicate/],
+      [{ predicate: 'intersects', maxDistance: 1 }, /distance predicate/],
+      [{ predicate: 'within', metric: 'geodesic' }, /distance predicate/],
+      [{ predicate: 'withinDistance', maxDistance: 1, k: 1 }, /k requires nearest/],
+      [{ predicate: 'nearest', k: 0 }, /positive integer/],
+      [{ predicate: 'nearest', k: 1.5 }, /positive integer/],
+      [{ predicate: 'nearest', maxDistance: -1 }, /non-negative/],
+      [{ predicate: 'withinDistance' }, /finite number/],
+      [{ predicate: 'withinDistance', maxDistance: Infinity }, /finite number/],
+      [{ predicate: 'withinDistance', maxDistance: -1 }, /non-negative/],
+      [{ predicate: 'nearest', metric: 'unknown' }, /metric|planar/],
+      [{ predicate: 'nearest', metric: 'geodesic' }, /point layers|planar/],
+      [{ predicate: 'withinDistance', maxDistance: 1, metric: 'geodesic' }, /point layers|planar/],
+    ]) {
+      assert.throws(() => spatialJoin([], target, options), error)
+      assert.throws(() => joinRows([], target, options).next(), error)
+      await assert.rejects(joinStream([], target, options).next(), error)
+      await assert.rejects(joinStream(unread, target, options).next(), error)
+    }
+  }
+})
+
 test('packed planar index hits preserve payloads, input order, boundary policy and distances', async () => {
   const west = { name: 'west' },
     east = { name: 'east' }
