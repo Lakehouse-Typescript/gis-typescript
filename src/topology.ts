@@ -236,37 +236,61 @@ function distanceToPath(p: Position, path: Position[]): number {
   return best
 }
 
-function distanceFromPoint(p: Position, geometry: Geometry): number {
+function distanceToPolygon(p: Position, polygon: Polygon): number {
+  if (locatePoint(p, polygon) !== 'exterior') {
+    return 0
+  }
   let best = Infinity
+  for (const ring of polygon.coordinates) {
+    best = Math.min(best, distanceToPath(p, ring))
+  }
+  return best
+}
+
+function distanceFromPoints(points: Position[], geometry: Geometry): number {
+  if (!points.length) {
+    return Infinity
+  }
+  let best = Infinity
+  // Traverse the target once, even when the query contains many points.
   for (const part of parts(geometry)) {
-    if (part.type === 'Point') {
-      best = Math.min(best, planarHypot(p[0] - part.coordinates[0], p[1] - part.coordinates[1]))
-    } else if (part.type === 'LineString') {
-      best = Math.min(best, distanceToPath(p, part.coordinates))
-    } else {
-      if (locatePoint(p, part) !== 'exterior') {
+    for (const p of points) {
+      if (part.type === 'Point') {
+        const dx = p[0] - part.coordinates[0]
+        const dy = p[1] - part.coordinates[1]
+        if (Math.abs(dx) < best && Math.abs(dy) < best) {
+          best = Math.min(best, planarHypot(dx, dy))
+        }
+      } else if (part.type === 'LineString') {
+        best = Math.min(best, distanceToPath(p, part.coordinates))
+      } else {
+        best = Math.min(best, distanceToPolygon(p, part))
+      }
+      if (best === 0) {
         return 0
       }
-      for (const ring of part.coordinates) {
-        best = Math.min(best, distanceToPath(p, ring))
-      }
-    }
-    if (best === 0) {
-      break
     }
   }
   return best
 }
 
-function distanceFromMultiPoint(points: Position[], geometry: Geometry): number {
-  let best = Infinity
-  for (const p of points) {
-    best = Math.min(best, distanceFromPoint(p, geometry))
-    if (best === 0) {
-      break
+// Measure point members just like standalone points. Keep lines and polygons
+// together so JSTS can process the remaining pairs in one distance operation.
+function measurePointMembers(input: Geometry, other: Geometry) {
+  if (input.type !== 'GeometryCollection') {
+    return { distance: Infinity, remaining: input }
+  }
+  const points: Position[] = []
+  const shapes: Geometry[] = []
+  for (const part of parts(input)) {
+    if (part.type === 'Point') {
+      points.push(part.coordinates)
+    } else {
+      shapes.push(part)
     }
   }
-  return best
+  const remaining: Geometry | null = shapes.length ? { type: 'GeometryCollection', geometries: shapes } : null
+  return { distance: distanceFromPoints(points, other), remaining }
 }
 
 export function planarDistance(a: ShapeInput, b: ShapeInput): number {
@@ -276,20 +300,29 @@ export function planarDistance(a: ShapeInput, b: ShapeInput): number {
     return planarHypot(g.coordinates[0] - h.coordinates[0], g.coordinates[1] - h.coordinates[1])
   }
   if (g.type === 'Point') {
-    return distanceFromPoint(g.coordinates, h)
+    return distanceFromPoints([g.coordinates], h)
   }
   if (h.type === 'Point') {
-    return distanceFromPoint(h.coordinates, g)
+    return distanceFromPoints([h.coordinates], g)
   }
   if (g.type === 'MultiPoint') {
-    return distanceFromMultiPoint(g.coordinates, h)
+    return distanceFromPoints(g.coordinates, h)
   }
   if (h.type === 'MultiPoint') {
-    return distanceFromMultiPoint(h.coordinates, g)
+    return distanceFromPoints(h.coordinates, g)
   }
-  const l = read(g),
-    r = read(h)
-  return l.isEmpty() || r.isEmpty() ? Infinity : DistanceOp.distance(l, r)
+  const left = measurePointMembers(g, h)
+  if (!left.remaining || left.distance === 0) {
+    return left.distance
+  }
+  const right = measurePointMembers(h, left.remaining)
+  const best = Math.min(left.distance, right.distance)
+  if (!right.remaining || best === 0) {
+    return best
+  }
+  const l = read(left.remaining),
+    r = read(right.remaining)
+  return l.isEmpty() || r.isEmpty() ? best : Math.min(best, DistanceOp.distance(l, r))
 }
 export function nearestPoints(a: ShapeInput, b: ShapeInput): [Position, Position] | null {
   const l = read(a),

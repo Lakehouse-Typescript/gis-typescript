@@ -379,6 +379,72 @@ test('integer point distances agree across the point index, edges and path lengt
   }
 })
 
+test('nested point members keep exact radius matches and nearest ties in either query direction', () => {
+  const edge = lineString([
+    [0, 0],
+    [25, 0],
+  ])
+  const sites = multiPoint([
+    [20, 30, 0],
+    [1, 7, 100],
+  ])
+  const far = envelope([80, 80, 90, 90])
+  const nested = geometryCollection([far, geometryCollection([geometryCollection([]), point([1, 7])])])
+  for (const query of [nested, geometryCollection([far, sites])]) {
+    const index = new SpatialIndex([feature(edge), f(1, 14)])
+    assert.equal(index.nearest(query)[0].index, 0)
+    assert.deepEqual(
+      index.withinDistance(query, 7).map((hit) => hit.index),
+      [0, 1],
+    )
+    assert.deepEqual(index.withinDistance(query, 7 - 2 ** -50), [])
+    const pairs = spatialJoin([feature(edge)], [feature(query)], {
+      predicate: 'withinDistance',
+      maxDistance: 7,
+    })
+    assert.deepEqual(
+      pairs.map((pair) => pair.distance),
+      [7],
+    )
+  }
+})
+
+test('rounding down a point member distance cannot admit a match outside the radius', () => {
+  const edge = lineString([
+    [0, 0],
+    [7, 0],
+  ])
+  const sites = geometryCollection([multiPoint([[1, 61]])])
+  const index = new SpatialIndex([feature(sites)])
+  const below = 61 - 2 ** -47
+  assert.deepEqual(index.withinDistance(edge, below), [])
+  assert.deepEqual(index.nearest(edge, { maxDistance: below }), [])
+  assert.equal(index.nearest(edge, { maxDistance: 61 })[0].distance, 61)
+})
+
+test('mixed collections consider point and non-point pairs and skip empty members', () => {
+  const empty = multiPoint([])
+  const sites = geometryCollection([geometryCollection([multiPoint([[1, 7]])]), envelope([30, 30, 35, 35])])
+  const region = geometryCollection([empty, envelope([0, -1, 25, 0])])
+  assert.equal(planarDistance(sites, region), 7)
+  assert.equal(planarDistance(region, sites), 7)
+  assert.equal(planarDistance(sites, geometryCollection([region, envelope([36, 30, 40, 35])])), 1)
+  assert.equal(planarDistance(sites, geometryCollection([region, point([31, 31])])), 0)
+  assert.equal(planarDistance(sites, geometryCollection([empty])), Infinity)
+})
+
+test('point distances between collections avoid underflow and overflow when squaring coordinates', () => {
+  for (const n of [1e-200, 1e200]) {
+    const sites = geometryCollection([multiPoint([[n, n]])])
+    const origin = geometryCollection([point([0, 0])])
+    const distance = Math.hypot(n, n)
+    assert.equal(planarDistance(sites, origin), distance)
+    const index = new SpatialIndex([feature(sites)])
+    assert.deepEqual(index.withinDistance(origin, 0), [])
+    assert.equal(index.nearest(origin, { maxDistance: distance })[0].distance, distance)
+  }
+})
+
 test('a shared nearest endpoint ties across point, vertical and diagonal features', () => {
   const query = point([0, 0])
   const index = new SpatialIndex([
