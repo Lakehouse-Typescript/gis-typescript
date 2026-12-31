@@ -227,6 +227,92 @@ test('geodesic joins use ellipsoidal metres and wrap at the dateline and poles',
   }
 })
 
+test('axis-aligned edges keep exact radius matches and source-order nearest ties', () => {
+  const query = point([1, 7, 100])
+  const previous = 7 - 2 ** -50
+  const tiedPoint = f(1, 14)
+  const hole = envelope([-10, 0, 15, 16])
+  for (const shape of [
+    lineString([
+      [0, 0],
+      [25, 0],
+    ]),
+    lineString([
+      [8, 25],
+      [8, 0],
+    ]),
+    envelope([0, -1, 25, 0]),
+    polygon([envelope([-15, -5, 30, 20]).coordinates[0], hole.coordinates[0]]),
+  ]) {
+    const target = feature(shape)
+    assert.equal(planarDistance(query, target), 7)
+    assert.equal(planarDistance(target, query), 7)
+    const index = new SpatialIndex([target, tiedPoint])
+    assert.equal(index.nearest(query, { maxDistance: 7 })[0].index, 0)
+    assert.deepEqual(
+      index.withinDistance(query, 7).map((hit) => hit.index),
+      [0, 1],
+    )
+    assert.deepEqual(index.withinDistance(query, previous), [])
+    assert.deepEqual(index.nearest(query, { maxDistance: previous }), [])
+    const pairs = spatialJoin([feature(query)], index, { predicate: 'withinDistance', maxDistance: 7 })
+    assert.deepEqual(
+      pairs.map((pair) => pair.rightIndex),
+      [0, 1],
+    )
+  }
+})
+
+test('a shared nearest endpoint ties across point, vertical and diagonal features', () => {
+  const query = point([0, 0])
+  const index = new SpatialIndex([
+    feature(
+      lineString([
+        [1, 5],
+        [1, 6],
+      ]),
+    ),
+    feature(
+      lineString([
+        [1, 5],
+        [2, 6],
+      ]),
+    ),
+    feature(
+      lineString([
+        [2, 6],
+        [1, 5],
+      ]),
+    ),
+    f(1, 5),
+  ])
+  const hits = index.nearest(query, { k: 4 })
+  assert.deepEqual(
+    hits.map((hit) => hit.index),
+    [0, 1, 2, 3],
+  )
+  assert.ok(hits.every((hit) => hit.distance === Math.hypot(1, 5)))
+})
+
+test('point distances consider segment ends, diagonals and all nonempty parts', () => {
+  const origin = point([0, 0])
+  const path = lineString([
+    [3, 4],
+    [3, 4],
+    [8, 4],
+    [10, 6],
+  ])
+  assert.equal(planarDistance(origin, path), 5)
+  const diagonal = lineString([
+    [0, 6],
+    [6, 0],
+  ])
+  const collection = geometryCollection([geometryCollection([]), path, diagonal, point([7, 0])])
+  assert.ok(Math.abs(planarDistance(origin, collection) - Math.sqrt(18)) < 1e-14)
+  assert.equal(planarDistance(collection, point([2, 4])), 0)
+  assert.equal(planarDistance(origin, geometryCollection([])), Infinity)
+})
+
 test('inclusive radius checks preserve the distance of the exact geometry', () => {
   const query = point([0, 0])
   const rectangle = envelope([1, 5, 2, 6])
