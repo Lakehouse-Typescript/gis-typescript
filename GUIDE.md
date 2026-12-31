@@ -158,6 +158,12 @@ For large data, use `ndjson` or `geojsonseq` on both sides of `convert` and `pro
 gis-ts project observations.ndjson --to 3857 -f ndjson > projected.ndjson
 ```
 
+If a property such as `station_id` contains 64-bit integers, use `--preserve-integer-properties` when reading GeoJSON, NDJSON or GeoJSON sequences. The option applies to both inputs of a join. It keeps values such as `9007199254740993` as decimal strings and leaves small integers numeric.
+
+```sh
+gis-ts convert stations.ndjson --preserve-integer-properties -o stations.gpkg
+```
+
 ## GeoPackage layers
 
 The Node entry point uses built-in SQLite. A single write can create several feature layers together. Supply an EPSG identifier for projected data. Geographic input defaults to 4326.

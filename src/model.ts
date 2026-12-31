@@ -207,33 +207,56 @@ export function assertGeoJSON(value: unknown, options: ValidationOptions = {}): 
   visit(value, '$', 'any', 0)
 }
 
-function decodeGeoJSON(text: string): unknown {
-  // Skip the per-value reviver unless an object member could be a large integer.
-  if (!/:\s*-?\d{16,}\s*[,}]/.test(text)) {
+export interface ParseOptions extends ValidationOptions {
+  /** Preserve large integer literals in feature properties as exact decimal strings. */
+  preserveIntegerProperties?: boolean
+}
+
+function decodeGeoJSON(text: string, preserveIntegerProperties = false): unknown {
+  // IDs are object members. Property values can also occur inside arrays.
+  const candidate = preserveIntegerProperties ? /(?:[,:]|\[)\s*-?\d{16,}\s*[,}\]]/ : /:\s*-?\d{16,}\s*[,}]/
+  if (!candidate.test(text)) {
     return JSON.parse(text)
   }
 
-  // JSON.parse has already rounded the number. Keep the original token until we
-  // know which objects are features, since properties can have their own "id".
-  const ids = new WeakMap<object, string>()
+  // The reviver sees children before their parents. Keep the digits by holder
+  // until we can distinguish feature properties from geometry and foreign members.
+  const integers = new WeakMap<object, Map<string, string>>()
   function capture(this: object, key: string, value: unknown, context?: { source?: string }) {
     if (
-      key === 'id' &&
+      (key === 'id' || preserveIntegerProperties) &&
       typeof value === 'number' &&
       !Number.isSafeInteger(value) &&
       context?.source &&
       /^-?\d+$/.test(context.source)
     ) {
-      ids.set(this, context.source)
+      const fields = integers.get(this) ?? new Map<string, string>()
+      fields.set(key, context.source)
+      integers.set(this, fields)
     }
     return value
   }
   const obj: unknown = JSON.parse(text, capture)
+  function restoreProperties(value: unknown) {
+    if (value === null || typeof value !== 'object') {
+      return
+    }
+    const record = value as Record<string, unknown>
+    for (const [key, source] of integers.get(value) ?? []) {
+      record[key] = source
+    }
+    for (const child of Object.values(record)) {
+      restoreProperties(child)
+    }
+  }
   function restore(row: unknown) {
     if (isObject(row) && row.type === 'Feature') {
-      const id = ids.get(row)
+      const id = integers.get(row)?.get('id')
       if (id !== undefined) {
         row.id = id
+      }
+      if (preserveIntegerProperties) {
+        restoreProperties(row.properties)
       }
     }
   }
@@ -245,8 +268,8 @@ function decodeGeoJSON(text: string): unknown {
   return obj
 }
 
-export function parseGeoJSON(text: string, options?: ValidationOptions): GeoJSON {
-  const obj = decodeGeoJSON(text.replace(/^\uFEFF/, ''))
+export function parseGeoJSON(text: string, options?: ParseOptions): GeoJSON {
+  const obj = decodeGeoJSON(text.replace(/^\uFEFF/, ''), options?.preserveIntegerProperties)
   assertGeoJSON(obj, options)
   return obj
 }

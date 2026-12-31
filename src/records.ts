@@ -1,7 +1,7 @@
 import { parse } from 'csv-parse/browser/esm/sync'
 import { stringify } from 'csv-stringify/browser/esm/sync'
 import { asFeatures, feature, featureCollection, GisError, parseGeoJSON, point } from './model.js'
-import type { Feature, FeatureCollection, GeoJSON, Geometry, ValidationOptions } from './model.js'
+import type { Feature, FeatureCollection, GeoJSON, Geometry, ParseOptions } from './model.js'
 import { fromWKT, toWKT } from './wkt.js'
 
 export interface CSVOptions {
@@ -86,7 +86,7 @@ export function toCSV(input: GeoJSON, options: CSVOptions = {}): string {
   return stringify([[...header, ...keys], ...rows], { quoted_empty: header.length + keys.size === 1 })
 }
 
-export interface RecordOptions extends ValidationOptions {
+export interface RecordOptions extends ParseOptions {
   format?: 'ndjson' | 'geojsonseq'
   /** Maximum number of UTF-16 code units per record. */
   maxRecordLength?: number

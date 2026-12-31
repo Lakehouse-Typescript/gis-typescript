@@ -177,6 +177,50 @@ test('only feature IDs written as integer literals get the exact string represen
   }
 })
 
+test('exact integer properties are opt-in and leave coordinates, bounds and foreign members numeric', () => {
+  const raw = `{
+    "properties": {
+      "ref": -9223372036854775808,
+      "nested": [9007199254740991, 9007199254740992, {"coordinates": 9223372036854775807}],
+      "label": "0007", "decimal": 9007199254740992.0, "scale": 1e20
+    },
+    "type": "Feature",
+    "bbox": [0, 0, 9007199254740992, 1],
+    "geometry": {"type":"Point","coordinates":[9007199254740992, 1]},
+    "extra": {"type":"Feature","properties":{"id":9007199254740993}}
+  }`
+  const expected = JSON.parse(raw)
+  assert.deepEqual(g.parseGeoJSON(raw), expected)
+  expected.properties.ref = '-9223372036854775808'
+  expected.properties.nested = [
+    Number.MAX_SAFE_INTEGER,
+    '9007199254740992',
+    { coordinates: '9223372036854775807' },
+  ]
+  const options = { preserveIntegerProperties: true }
+  assert.deepEqual(g.parseGeoJSON('\uFEFF' + raw, options), expected)
+  assert.throws(() => g.parseGeoJSON(raw, { ...options, geographic: true }), /out of range/)
+})
+
+test('integer properties survive collections and split UTF-8 streams even when only arrays need them', async () => {
+  const ids = ['9007199254740992', '9007199254740993', '-9007199254740993', '9223372036854775807']
+  const rows = ids.map((id) => `{"type":"Feature","geometry":null,"properties":{"市":[0, ${id}]}}`)
+  rows.push('{"type":"Feature","geometry":null,"properties":null}')
+  const expected = ids.map((id) => g.feature(null, { 市: [0, id] }))
+  expected.push(g.feature(null, null))
+  const collection = `{"type":"FeatureCollection","features":[${rows.join(',')}]}`
+  const options = { preserveIntegerProperties: true }
+  assert.deepEqual(g.parseGeoJSON(collection, options), g.featureCollection(expected))
+  for (const format of ['ndjson', 'geojsonseq']) {
+    const text = rows.map((row) => (format === 'geojsonseq' ? '\x1e' : '') + row + '\n').join('')
+    const chunks = Array.from(new TextEncoder().encode(text), (b) => Uint8Array.of(b))
+    const features = await Array.fromAsync(g.readFeatures(chunks, { ...options, format }))
+    assert.deepEqual(features, expected)
+    const encoded = await Array.fromAsync(g.writeFeatures(features, format))
+    assert.deepEqual(await Array.fromAsync(g.readFeatures(encoded, { format })), expected)
+  }
+})
+
 test('sequence reader handles split UTF-8, CRLF, blank lines and pretty printed records', async () => {
   const a = g.feature(xy, { name: '東京 🌍' }, 0),
     b = g.feature(null, null)

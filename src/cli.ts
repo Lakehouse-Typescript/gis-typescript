@@ -69,6 +69,7 @@ File options
   -o, --output PATH             Create a new file, inferring format from its extension
   --x NAME --y NAME [--z NAME]  CSV columns, default longitude and latitude
   --wkt NAME                    CSV column with WKT geometry
+  --preserve-integer-properties Keep large GeoJSON integer properties as decimal strings
   --layer NAME                  Select or name a GeoPackage feature layer
   --right-layer NAME            Select a layer from the second GeoPackage
   --pretty                      Indent JSON output
@@ -117,6 +118,7 @@ function parseCommand() {
       y: text,
       z: text,
       wkt: text,
+      'preserve-integer-properties': flag,
       layer: text,
       'right-layer': text,
       from: text,
@@ -148,6 +150,7 @@ const {
   positionals: [command, ...files],
 } = parseOrExit()
 const csv = { x: v.x, y: v.y, z: v.z, wkt: v.wkt }
+const geojson = { preserveIntegerProperties: v['preserve-integer-properties'] }
 function required(s: string | undefined, name: string) {
   if (!s?.trim()) throw new GisError('expected --' + name)
   return s
@@ -278,7 +281,9 @@ async function main() {
   const binary = ['union', 'intersection', 'difference', 'xor', 'join'].includes(command)
   const allowed = ['pretty', ...optionsByCommand[command]]
   if (binary) allowed.push('right-layer')
-  if (command !== 'distance') allowed.push('input-format', 'x', 'y', 'z', 'wkt', 'layer')
+  if (command !== 'distance') {
+    allowed.push('input-format', 'x', 'y', 'z', 'wkt', 'layer', 'preserve-integer-properties')
+  }
   if (!report) allowed.push('output-format', 'output')
   for (const key of Object.keys(v))
     if (!allowed.includes(key)) throw new GisError('--' + key + ' does not apply to ' + command)
@@ -302,16 +307,16 @@ async function main() {
     (inputFormat === 'ndjson' || inputFormat === 'geojsonseq') &&
     (outputFormat === 'ndjson' || outputFormat === 'geojsonseq')
   ) {
-    const right = options && (await load(files[1], undefined, csv, v['right-layer']))
+    const right = options && (await load(files[1], undefined, csv, v['right-layer'], geojson))
     const fn = command === 'project' ? projection(v.from ?? 4326, required(v.to, 'to')) : null
-    const rows = readFeatures(stream(path), { format: inputFormat })
+    const rows = readFeatures(stream(path), { ...geojson, format: inputFormat })
     async function* transform() {
       for await (const row of rows) yield fn ? mapPositions(row, fn) : v.rewind ? rewind(row) : row
     }
     const output = options && right ? joinedFeatures(rows, right, options, 4326) : transform()
     return saveRecords(output, out, outputFormat)
   }
-  const input = await load(path, inputFormat, csv, v.layer)
+  const input = await load(path, inputFormat, csv, v.layer, geojson)
   const obj = input.geometry
   let srid = input.srid,
     definition = input.definition
@@ -377,7 +382,7 @@ async function main() {
       result = dissolve(obj)
       break
     default: {
-      const right = await load(files[1], undefined, csv, v['right-layer'])
+      const right = await load(files[1], undefined, csv, v['right-layer'], geojson)
       if (!v.geographic && srid !== undefined && right.srid !== undefined && srid !== right.srid)
         throw new GisError('project both inputs to the same CRS first')
       if (options) {

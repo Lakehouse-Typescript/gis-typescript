@@ -95,7 +95,9 @@ Shapefile input uses original coordinates. The CLI reads PRJ projection definiti
 
 GeoPackage output uses a new path and one transaction for all layers. Supplied feature IDs are unique signed 64-bit integers. Missing IDs receive generated keys. Attribute columns support strings, numbers, booleans, and null. The writer reserves `fid` and `geom`. It includes CRS definitions for 4326, 3857 and WGS84 UTM, and accepts WKT definitions for additional EPSG codes. Choose `--layer` to read a particular table from a multilayer file.
 
-`parseGeoJSON` and `readFeatures` preserve integer feature IDs outside the JavaScript safe integer range as decimal strings. For example, an unquoted `9007199254740993` becomes `"9007199254740993"`. Coordinates, properties and IDs with a decimal point or exponent keep normal JSON number handling. Quote large IDs before passing them through other JSON parsers that may round them.
+`parseGeoJSON` and `readFeatures` preserve integer feature IDs outside the JavaScript safe integer range as decimal strings. For example, an unquoted `9007199254740993` becomes `"9007199254740993"`. Quote large IDs before passing them through other JSON parsers that may round them.
+
+Property values follow normal JSON number handling by default. Pass `{ preserveIntegerProperties: true }` to either reader or use `--preserve-integer-properties` in the CLI to keep large integer properties as decimal strings, including inside nested objects and arrays. Coordinates, bounds and numbers written with a decimal point or exponent keep their usual numeric handling.
 
 GeoPackage keys, SQLite integer attributes and whole-number DBF fields use JavaScript numbers within the safe integer range. Larger magnitudes use decimal strings. Use that same representation when writing large GeoPackage keys. A column mixing safe integers and these decimal strings writes as integers. All-string attributes stay text, including padded codes such as `"0042"`.
 

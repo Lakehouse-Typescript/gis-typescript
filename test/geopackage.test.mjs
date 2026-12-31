@@ -104,6 +104,23 @@ test('unquoted 64-bit GeoJSON IDs survive a GeoPackage round trip', (t) => {
   )
 })
 
+test('CLI imports unquoted 64-bit GeoJSON properties into GeoPackage without rounding', (t) => {
+  const { path } = temp(t)
+  const input = `{"type":"FeatureCollection","features":[
+    {"type":"Feature","id":9007199254740992,"geometry":null,"properties":{"ref":42}},
+    {"type":"Feature","id":9007199254740993,"geometry":null,"properties":{"ref":-9223372036854775808}}
+  ]}`
+  execFileSync(
+    process.execPath,
+    ['--no-warnings', 'dist/cli.js', 'convert', '--preserve-integer-properties', '-o', path],
+    { input },
+  )
+  assert.deepEqual(readGeoPackage(path).data.features, [
+    feature(null, { ref: 42 }, '9007199254740992'),
+    feature(null, { ref: '-9223372036854775808' }, '9007199254740993'),
+  ])
+})
+
 test('GeoPackage validates integer ranges and preserves numeric-looking text fields', (t) => {
   const { path } = temp(t)
   const write = (...rows) => writeGeoPackage(path, [{ name: 'sites', data: featureCollection(rows) }])

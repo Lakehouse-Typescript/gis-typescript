@@ -5,7 +5,7 @@ import { buffer } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import { once } from 'node:events'
 import { asFeatures, featureCollection, geometryOf, GisError, parseGeoJSON } from './model.js'
-import type { Feature, GeoJSON } from './model.js'
+import type { Feature, GeoJSON, ParseOptions } from './model.js'
 import { readShapefile, writeShapefile } from './shapefile.js'
 import { fromCSV, readFeatures, toCSV, writeFeatures } from './records.js'
 import type { CSVOptions } from './records.js'
@@ -43,11 +43,14 @@ export async function load(
   explicit?: string,
   csv?: CSVOptions,
   layer?: string,
+  geojson?: ParseOptions,
 ): Promise<Dataset> {
   const format = detectFormat(path, explicit)
   if (format === 'ndjson' || format === 'geojsonseq') {
     const features = []
-    for await (const f of readFeatures(stream(path), { format })) features.push(f)
+    for await (const f of readFeatures(stream(path), { ...geojson, format })) {
+      features.push(f)
+    }
     return { geometry: featureCollection(features) }
   }
   if (format === 'gpkg') {
@@ -81,7 +84,7 @@ export async function load(
     case 'csv':
       return { geometry: fromCSV(text, csv) }
     case 'geojson':
-      return { geometry: parseGeoJSON(text) }
+      return { geometry: parseGeoJSON(text, geojson) }
   }
 }
 

@@ -168,6 +168,26 @@ test('streaming joins retain row numbers, multiple matches, unpaired rows and UT
   assert.match(partial.stderr, /record 4/)
 })
 
+test('streamed joins can preserve exact integer attributes on both sides', (t) => {
+  const path = temp(t)
+  const site = (ref) =>
+    `{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"ref":${ref}}}\n`
+  writeFileSync(path('right.ndjson'), site('9007199254740993'))
+  const args = [
+    'join',
+    '-',
+    path('right.ndjson'),
+    '-i',
+    'ndjson',
+    '-f',
+    'ndjson',
+    '--preserve-integer-properties',
+  ]
+  const row = json(args, site('9007199254740992'))
+  assert.equal(row.properties.left.ref, '9007199254740992')
+  assert.equal(row.properties.right.ref, '9007199254740993')
+})
+
 test('empty streams still validate join arguments and the target layer', (t) => {
   const path = temp(t)
   const zones = path('zones.geojson')
