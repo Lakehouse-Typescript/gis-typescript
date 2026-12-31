@@ -4,8 +4,13 @@ import { mkdtempSync, rmSync, readdirSync, writeFileSync, readFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { execFileSync } from 'node:child_process'
-import { listGeoPackageLayers, readGeoPackage, writeGeoPackage } from 'gis-typescript/geopackage'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  listGeoPackageLayers,
+  readGeoPackage,
+  streamGeoPackage,
+  writeGeoPackage,
+} from 'gis-typescript/geopackage'
 import { feature, featureCollection, point, geometryCollection, envelope, parseGeoJSON } from 'gis-typescript'
 
 function temp(t) {
@@ -34,6 +39,9 @@ test('multiple feature layers retain identifiers, CRS, null, empty and XYZ geome
   )
   assert.throws(() => readGeoPackage(path), /select/)
   assert.throws(() => readGeoPackage(path, 'missing'), /select/)
+  assert.throws(() => streamGeoPackage(path).next(), /select/)
+  assert.throws(() => streamGeoPackage(path, 'missing').next(), /select/)
+  assert.deepEqual([...streamGeoPackage(path, '03 "sites"')], data.features)
   assert.deepEqual(readGeoPackage(path, '03 "sites"').data, data)
   const db = new DatabaseSync(path, { readOnly: true })
   try {
@@ -64,6 +72,7 @@ test('large signed 64-bit keys and attributes survive SQLite, GeoJSON and a seco
     db.close()
   }
   const saved = JSON.parse(JSON.stringify(readGeoPackage(path).data))
+  assert.deepEqual([...streamGeoPackage(path)], saved.features)
   assert.deepEqual(
     saved.features.map(({ id, properties: p }) => [id, p.code, p.open]),
     [
@@ -88,6 +97,32 @@ test('large signed 64-bit keys and attributes survive SQLite, GeoJSON and a seco
     assert.deepEqual({ ...row }, { kind: 'integer', code: '-9007199254740993' })
   } finally {
     check.close()
+  }
+})
+
+test('lazy GeoPackage reads release the snapshot on break, exhaustion and decode failure', (t) => {
+  const { path } = temp(t)
+  const rows = streamGeoPackage(path)
+  const first = feature(point([1, 2]), { city: '東京' }, 1)
+  const last = feature(null, { city: null }, 2)
+  writeGeoPackage(path, [{ name: 'sites', data: featureCollection([last, first]) }])
+  const writer = new DatabaseSync(path)
+  try {
+    writer.exec('PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=0')
+    assert.deepEqual([...rows], [first, last])
+    writer.exec("UPDATE sites SET geom=x'00' WHERE fid=2")
+    // A reader that fetches the whole layer would fail before the first result.
+    for (const row of streamGeoPackage(path)) {
+      assert.deepEqual(row, first)
+      break
+    }
+    writer.exec('BEGIN EXCLUSIVE; ROLLBACK')
+    const failing = streamGeoPackage(path)
+    assert.deepEqual(failing.next().value, first)
+    assert.throws(() => failing.next(), /geometry header/)
+    writer.exec('BEGIN EXCLUSIVE; ROLLBACK')
+  } finally {
+    writer.close()
   }
 })
 
@@ -186,6 +221,8 @@ test('CLI carries the source SRID through a GeoPackage and projects back to WGS8
   run(['project', '--to', '32633', '-o', path, '--layer', 'stations', '-i', 'wkt'], 'POINT (13 52)')
   assert.equal(readGeoPackage(path).srsId, 32633)
   const fc = JSON.parse(run(['project', path, '--layer', 'stations', '--to', '4326']))
+  const seq = run(['project', path, '--layer', 'stations', '--to', '4326', '-f', 'geojsonseq'])
+  assert.equal(seq, '\x1e' + JSON.stringify(fc.features[0]) + '\n')
   const [x, y] = fc.features[0].geometry.coordinates
   assert.ok(Math.abs(x - 13) < 1e-8 && Math.abs(y - 52) < 1e-8)
 })
@@ -204,6 +241,34 @@ test('geographic distance joins transform each layer independently and keep the 
     })
   const layers = [path, path, '--layer', 'sites', '--right-layer', 'targets', '--geographic', '--how', 'left']
   const [hit, empty] = JSON.parse(run([...layers, '--predicate', 'nearest'])).features
+  const ndjson = run([...layers, '--predicate', 'nearest', '-f', 'ndjson'])
+  assert.deepEqual(
+    ndjson
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line)),
+    [hit, empty],
+  )
+  const planar = spawnSync(
+    process.execPath,
+    [
+      '--no-warnings',
+      'dist/cli.js',
+      'join',
+      path,
+      path,
+      '--layer',
+      'sites',
+      '--right-layer',
+      'targets',
+      '-f',
+      'ndjson',
+    ],
+    { encoding: 'utf8' },
+  )
+  assert.equal(planar.status, 1)
+  assert.match(planar.stderr, /same CRS/)
+  assert.equal(planar.stdout, '')
   assert.deepEqual(hit.geometry, left.geometry)
   assert.equal(hit.id, 42)
   assert.equal(hit.properties.rightId, 7)
@@ -216,4 +281,27 @@ test('geographic distance joins transform each layer independently and keep the 
     '\x1e' + JSON.stringify(point([3, 0])) + '\n',
   )
   assert.ok(JSON.parse(streamed).properties.distance < 1e-6)
+})
+
+test('a late GeoPackage error keeps prior stdout records and never publishes a partial file', (t) => {
+  const { path, dir } = temp(t)
+  const first = feature(point([13, 52]), { name: 'Gate' }, 1)
+  writeGeoPackage(path, [{ name: 'sites', data: first }])
+  const db = new DatabaseSync(path)
+  try {
+    db.exec("INSERT INTO sites(fid, geom) VALUES (2, x'00')")
+  } finally {
+    db.close()
+  }
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, ['--no-warnings', 'dist/cli.js', 'convert', path, ...args], {
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /geometry header/)
+    return result.stdout
+  }
+  assert.equal(run('-f', 'ndjson'), JSON.stringify(first) + '\n')
+  assert.equal(run('-o', join(dir, 'sites.ndjson')), '')
+  assert.deepEqual(readdirSync(dir), ['test.gpkg'])
 })

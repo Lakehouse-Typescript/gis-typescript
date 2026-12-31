@@ -79,7 +79,7 @@ File options
 Example:
   ${cliName} distance 13.405,52.52 2.3522,48.8566
 
-Use convert, project or join from ndjson/geojsonseq to ndjson/geojsonseq for streaming.
+Use convert, project or join from gpkg/ndjson/geojsonseq to ndjson/geojsonseq for streaming.
 Join indexes the right layer and streams the left rows.
 `
 const text = { type: 'string' } as const,
@@ -163,7 +163,8 @@ function single(obj: GeoJSON): ShapeInput {
   if (obj.type === 'FeatureCollection') throw new GisError('expected a single geometry or feature')
   return obj
 }
-function sourceCRS({ srid, definition }: Dataset): CRS {
+type Source = Pick<Dataset, 'srid' | 'definition'>
+function sourceCRS({ srid, definition }: Source): CRS {
   if (srid !== undefined && srid <= 0)
     throw new GisError('undefined source CRS, use project --from with a known coordinate system')
   if (srid !== undefined && definitionFor(srid)) return srid
@@ -211,6 +212,13 @@ function joinOptions(): JoinOptions {
   if (!predicates.includes(predicate as Predicate)) throw new GisError('unknown predicate ' + predicate)
   return { predicate: predicate as Predicate, how }
 }
+async function loadRight(left: Source) {
+  const right = await load(files[1], undefined, csv, v['right-layer'], geojson)
+  if (!v.geographic && left.srid !== undefined && right.srid !== undefined && left.srid !== right.srid) {
+    throw new GisError('project both inputs to the same CRS first')
+  }
+  return right
+}
 async function* joinedFeatures(
   rows: AsyncIterable<Feature> | Iterable<Feature>,
   rightLayer: Dataset,
@@ -250,6 +258,46 @@ async function* joinedFeatures(
     )
   }
 }
+type RecordFormat = 'ndjson' | 'geojsonseq'
+async function streamCommand(
+  path: string,
+  inputFormat: RecordFormat | 'gpkg',
+  out: string,
+  outputFormat: RecordFormat,
+  options: JoinOptions | null,
+) {
+  async function write(rows: AsyncIterable<Feature> | Iterable<Feature>, source: Source) {
+    if (options) {
+      const right = await loadRight(source)
+      const pairs = joinedFeatures(rows, right, options, v.geographic ? sourceCRS(source) : 4326)
+      return saveRecords(pairs, out, outputFormat)
+    }
+    if (command === 'convert' && !v.rewind) {
+      return saveRecords(rows, out, outputFormat)
+    }
+    const project =
+      command === 'project' ? projection(v.from ?? sourceCRS(source), required(v.to, 'to')) : null
+    async function* transform() {
+      for await (const row of rows) {
+        yield project ? mapPositions(row, project) : rewind(row)
+      }
+    }
+    return saveRecords(transform(), out, outputFormat)
+  }
+
+  if (inputFormat === 'gpkg') {
+    if (path === '-') {
+      throw new GisError('GeoPackage input needs a file path')
+    }
+    const { openReader, selectLayer } = await import('./geopackage-reader.js')
+    using db = openReader(path)
+    const { table, features } = selectLayer(db, v.layer)
+    await write(features, { srid: table.srsId, definition: table.definition })
+    return
+  }
+  return write(readFeatures(stream(path), { ...geojson, format: inputFormat }), {})
+}
+
 const optionsByCommand: Record<string, string[]> = {
   info: [],
   validate: ['geographic'],
@@ -304,17 +352,10 @@ async function main() {
   const options = command === 'join' ? joinOptions() : null
   if (
     (command === 'convert' || command === 'project' || command === 'join') &&
-    (inputFormat === 'ndjson' || inputFormat === 'geojsonseq') &&
+    (inputFormat === 'gpkg' || inputFormat === 'ndjson' || inputFormat === 'geojsonseq') &&
     (outputFormat === 'ndjson' || outputFormat === 'geojsonseq')
   ) {
-    const right = options && (await load(files[1], undefined, csv, v['right-layer'], geojson))
-    const fn = command === 'project' ? projection(v.from ?? 4326, required(v.to, 'to')) : null
-    const rows = readFeatures(stream(path), { ...geojson, format: inputFormat })
-    async function* transform() {
-      for await (const row of rows) yield fn ? mapPositions(row, fn) : v.rewind ? rewind(row) : row
-    }
-    const output = options && right ? joinedFeatures(rows, right, options, 4326) : transform()
-    return saveRecords(output, out, outputFormat)
+    return streamCommand(path, inputFormat, out, outputFormat, options)
   }
   const input = await load(path, inputFormat, csv, v.layer, geojson)
   const obj = input.geometry
@@ -382,9 +423,7 @@ async function main() {
       result = dissolve(obj)
       break
     default: {
-      const right = await load(files[1], undefined, csv, v['right-layer'], geojson)
-      if (!v.geographic && srid !== undefined && right.srid !== undefined && srid !== right.srid)
-        throw new GisError('project both inputs to the same CRS first')
+      const right = await loadRight(input)
       if (options) {
         const rows = joinedFeatures(asFeatures(obj), right, options, v.geographic ? sourceCRS(input) : 4326)
         const features = []

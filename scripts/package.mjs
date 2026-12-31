@@ -41,13 +41,14 @@ try {
   for (const example of ['typed.ts', 'berlin.mjs'])
     writeFileSync(join(cwd, example), readFileSync(join(library, 'examples', example)))
   const test = [
-    "import { feature,featureCollection,point,polygon,fromWKT,toWKB,readWKB,SpatialIndex,spatialJoin } from 'gis-typescript'",
-    "import { listGeoPackageLayers } from 'gis-typescript/geopackage'",
+    "import { feature,featureCollection,point,polygon,fromWKT,toWKB,readWKB,SpatialIndex,spatialJoin,joinRows } from 'gis-typescript'",
+    "import { listGeoPackageLayers,streamGeoPackage } from 'gis-typescript/geopackage'",
     "const p=feature(point([1,2]),{name:'Berlin'})",
     'const area=feature(polygon([[[0,0],[2,0],[2,3],[0,0]]]),{id:23})',
     'const mixed=featureCollection([p,area,feature(null,null)])',
     "const result=spatialJoin([p],[area],{predicate:'coveredBy'})",
     'const prop: number | undefined = result[0]?.right?.properties.id',
+    "joinRows(streamGeoPackage('sites.gpkg', 'sites'), [area])",
     "new SpatialIndex(mixed).query(readWKB(toWKB(fromWKT('POINT(1 2)'))).geometry)",
     '// @ts-expect-error nearest uses a numeric limit',
     "spatialJoin([p],[area],{predicate:'nearest',k:'four'})",
@@ -73,10 +74,13 @@ try {
   run(process.execPath, [
     '--input-type=module',
     '-e',
-    `import { readGeoPackage, writeGeoPackage } from 'gis-typescript/geopackage'
+    `import { readGeoPackage, streamGeoPackage, writeGeoPackage } from 'gis-typescript/geopackage'
+  import assert from 'node:assert/strict'
   import { point } from 'gis-typescript'
   writeGeoPackage('points.gpkg',[{name:'points',data:point([1,2])}])
-  if (readGeoPackage('points.gpkg').data.features.length!==1) throw Error('missing row')`,
+  const rows = readGeoPackage('points.gpkg').data.features
+  assert.equal(rows.length, 1)
+  assert.deepEqual([...streamGeoPackage('points.gpkg')], rows)`,
   ])
   const demo = run(process.execPath, ['berlin.mjs'])
   assert.match(demo, /Nearest site Brandenburg Gate \d+ m/)

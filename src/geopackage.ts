@@ -3,10 +3,11 @@ import { definitionFor, wgs84 } from './crs.js'
 import { DatabaseSync } from 'node:sqlite'
 import { linkSync, mkdtempSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { asFeatures, assertGeoJSON, bbox, feature, featureCollection, GisError, positions } from './model.js'
+import { asFeatures, assertGeoJSON, bbox, featureCollection, GisError, positions } from './model.js'
 import type { Feature, FeatureCollection, GeoJSON, Geometry } from './model.js'
-import { readWKB, toWKB } from './wkb.js'
-import { jsonInteger, mixedIntegerFields, wideIntegerText } from './integers.js'
+import { toWKB } from './wkb.js'
+import { mixedIntegerFields, wideIntegerText } from './integers.js'
+import { identifier, layers, openReader, selectLayer } from './geopackage-reader.js'
 
 export interface GeoPackageLayer {
   name: string
@@ -22,11 +23,24 @@ export interface LayerDescription {
   srsId: number
   definition: string
 }
-const applicationId = 0x47504b47
-function identifier(s: string): string {
-  if (!s.trim() || s.includes('\0')) throw new GisError('expected a nonempty SQLite identifier')
-  return '"' + s.replaceAll('"', '""') + '"'
+
+export function listGeoPackageLayers(path: string): LayerDescription[] {
+  using db = openReader(path)
+  return layers(db)
 }
+
+/** Read one feature at a time in primary-key order. Breaking iteration closes the database. */
+export function* streamGeoPackage(path: string, name?: string): Generator<Feature> {
+  using db = openReader(path)
+  yield* selectLayer(db, name).features
+}
+
+export function readGeoPackage(path: string, name?: string): LayerDescription & { data: FeatureCollection } {
+  using db = openReader(path)
+  const { table, features } = selectLayer(db, name)
+  return { ...table, data: featureCollection(Array.from(features)) }
+}
+
 function geometryBytes(g: Geometry, srsId: number): Uint8Array {
   const bounds = bbox(g)
   const body = toWKB(g)
@@ -41,87 +55,6 @@ function geometryBytes(g: Geometry, srsId: number): Uint8Array {
   }
   bytes.set(body, offset)
   return bytes
-}
-function decodeGeometry(data: unknown, srsId: number): Geometry | null {
-  if (data === null) return null
-  if (
-    !(data instanceof Uint8Array) ||
-    data.length < 13 ||
-    data[0] !== 0x47 ||
-    data[1] !== 0x50 ||
-    data[2] !== 0
-  )
-    throw new GisError('invalid GeoPackage geometry header')
-  const flags = data[3],
-    envelope = (flags >> 1) & 7
-  if (flags & 0xe0 || envelope > 4) throw new GisError('unsupported GeoPackage geometry flags')
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  if (view.getInt32(4, (flags & 1) === 1) !== srsId)
-    throw new GisError('geometry and layer SRS identifiers differ')
-  const offset = 8 + [0, 32, 48, 48, 64][envelope]
-  const record = readWKB(data.subarray(offset))
-  if (record.srid !== undefined || Boolean(flags & 16) !== (bbox(record.geometry) === null))
-    throw new GisError('inconsistent GeoPackage geometry payload')
-  return record.geometry
-}
-function openRead<T>(path: string, fn: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(path, { readOnly: true })
-  try {
-    db.exec('PRAGMA trusted_schema=OFF')
-    if (db.prepare('PRAGMA application_id').get()?.application_id !== applicationId)
-      throw new GisError('expected a GeoPackage file')
-    return fn(db)
-  } finally {
-    db.close()
-  }
-}
-function layers(db: DatabaseSync): LayerDescription[] {
-  const sql =
-    "SELECT g.table_name, g.column_name, g.geometry_type_name,g.srs_id,s.definition FROM gpkg_geometry_columns g JOIN gpkg_contents c USING(table_name) JOIN gpkg_spatial_ref_sys s ON s.srs_id=g.srs_id WHERE c.data_type='features' ORDER BY g.table_name"
-  return db
-    .prepare(sql)
-    .all()
-    .map((row) => ({
-      name: String(row.table_name),
-      column: String(row.column_name),
-      type: String(row.geometry_type_name),
-      srsId: Number(row.srs_id),
-      definition: String(row.definition),
-    }))
-}
-export function listGeoPackageLayers(path: string): LayerDescription[] {
-  return openRead(path, layers)
-}
-
-export function readGeoPackage(path: string, name?: string): LayerDescription & { data: FeatureCollection } {
-  return openRead(path, (db) => {
-    const tables = layers(db)
-    const table =
-      name === undefined ? (tables.length === 1 ? tables[0] : undefined) : tables.find((t) => t.name === name)
-    if (!table) throw new GisError('select a feature layer from ' + tables.map((t) => t.name).join(', '))
-    const columns = db.prepare('SELECT name,type,pk FROM pragma_table_info(?)').all(table.name)
-    const pk = columns.find((row) => row.pk === 1)?.name
-    if (typeof pk !== 'string' || !columns.some((c) => c.name === table.column))
-      throw new GisError('expected feature identifier and geometry columns')
-    const properties = columns.filter((c) => c.name !== pk && c.name !== table.column)
-    const features: Feature[] = []
-    const records = db.prepare('SELECT * FROM ' + identifier(table.name) + ' ORDER BY ' + identifier(pk))
-    records.setReadBigInts(true)
-    for (const row of records.iterate()) {
-      const keyValue = row[pk]
-      if (typeof keyValue !== 'bigint') throw new GisError('expected an integer feature key')
-      const id = jsonInteger(keyValue)
-      const fields = properties.map((c) => {
-        const key = String(c.name),
-          value = row[key]
-        if (value instanceof Uint8Array) throw new GisError('expected scalar feature attributes', key)
-        if (value !== null && String(c.type).toUpperCase() === 'BOOLEAN') return [key, Boolean(value)]
-        return [key, typeof value === 'bigint' ? jsonInteger(value) : value]
-      })
-      features.push(feature(decodeGeometry(row[table.column], table.srsId), Object.fromEntries(fields), id))
-    }
-    return { ...table, data: featureCollection(features) }
-  })
 }
 
 const schema = `

@@ -152,10 +152,11 @@ printf 'LINESTRING (0 0, 3 4)' | gis-ts measure -i wkt --planar
 printf 'POINT (1 2)' | gis-ts convert -i wkt -f hex
 ```
 
-For large data, use `ndjson` or `geojsonseq` on both sides of `convert` and `project` with stdout. These pipelines process one record at a time and respect downstream backpressure.
+For large files, `convert`, `project` and `join` can stream a GeoPackage layer, NDJSON or a GeoJSON sequence to `ndjson` or `geojsonseq`. Joins keep the right index in memory and read the left side one feature at a time. Standard output can contain complete records before a later error. With `-o`, the file appears only after every record succeeds.
 
 ```sh
 gis-ts project observations.ndjson --to 3857 -f ndjson > projected.ndjson
+gis-ts project survey.gpkg --layer sites --to 4326 -o sites.ndjson
 ```
 
 If a property such as `station_id` contains 64-bit integers, use `--preserve-integer-properties` when reading GeoJSON, NDJSON or GeoJSON sequences. The option applies to both inputs of a join. It keeps values such as `9007199254740993` as decimal strings and leaves small integers numeric.
@@ -178,6 +179,22 @@ console.log(listGeoPackageLayers('berlin.gpkg').map((layer) => layer.name))
 const { data, srsId } = readGeoPackage('berlin.gpkg', 'landmarks')
 console.log(data.features.length, srsId) // 1 4326
 ```
+
+Use `streamGeoPackage` to read features in primary-key order without building a collection.
+You can pass the iterator straight to `joinRows` or `joinStream`. Supply the layer name
+when the file contains several feature layers.
+
+```ts
+import { streamGeoPackage } from 'gis-typescript/geopackage'
+
+for (const site of streamGeoPackage('berlin.gpkg', 'landmarks')) {
+  console.log(site.id, site.properties?.name)
+}
+```
+
+The synchronous iterator opens a read transaction on the first request. It closes the
+database when the loop finishes, breaks or throws. When calling `next()` manually,
+call `return()` if you stop early. Use `readGeoPackage` for the whole layer and its CRS.
 
 ## Development
 
