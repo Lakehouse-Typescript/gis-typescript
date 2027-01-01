@@ -1,5 +1,9 @@
 # Vector GIS guide
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](GUIDE.md)
+
+[Data model](#data-model) · [Raster footprints](#raster-footprints) · [Coordinates and measurements](#coordinates-and-measurements) · [Planar topology](#planar-topology) · [Spatial index and joins](#spatial-index-and-joins) · [File exchange](#file-exchange)
+
 ## Data model
 
 The library works with the seven [GeoJSON geometry types](https://www.rfc-editor.org/rfc/rfc7946.html), features, and feature collections. Coordinates are XY or XYZ. Within a simple or multi geometry, each position uses the same dimension. A feature can carry a string or finite numeric ID, a property object or null, and a geometry or null.

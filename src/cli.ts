@@ -74,7 +74,7 @@ File options
   --right-layer NAME            Select a layer from the second GeoPackage
   --pretty                      Indent JSON output
   -h, --help                    Show this help
-      --version                 Print the package version
+      --version                 Print the installed version
 
 Example:
   ${cliName} distance 13.405,52.52 2.3522,48.8566

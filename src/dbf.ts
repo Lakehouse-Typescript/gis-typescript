@@ -85,6 +85,7 @@ export function readDBF(bytes: Uint8Array, encoding?: string): (Row | null)[] {
 }
 
 function inferFields(features: readonly Feature[]): Field[] {
+  const scratch = new Uint8Array(254)
   const mixed = mixedIntegerFields(features)
   const names = new Set<string>()
   for (const f of features) for (const key of Object.keys(f.properties ?? {})) names.add(key)
@@ -121,7 +122,9 @@ function inferFields(features: readonly Feature[]): Field[] {
       type = next
       if (typeof value === 'string') {
         if (/[\0]| $/.test(value)) throw new GisError('text field ends with a space or contains NUL', path)
-        width = Math.max(width, utf8.encode(value).length)
+        const { read, written } = utf8.encodeInto(value, scratch)
+        if (read !== value.length) throw new GisError('field exceeds DBF width', path)
+        width = Math.max(width, written)
       }
       if (typeof value === 'number') {
         if (!Number.isFinite(value) || Math.abs(value) >= 1e20)
@@ -168,13 +171,18 @@ export function writeDBF(features: readonly Feature[]): Uint8Array {
     offset++
     for (const { name, width, decimals, type } of fields) {
       const value = getField(f, name)
-      let text = type === 'L' ? '?' : type === 'N' ? '*'.repeat(width) : ''
-      if (typeof value === 'number') text = value.toFixed(decimals).padStart(width)
-      if (typeof value === 'string') text = type === 'N' ? value.padStart(width) : value
-      if (typeof value === 'boolean') text = value ? 'T' : 'F'
-      const encoded = utf8.encode(text)
-      if (encoded.length > width) throw new GisError('field value exceeds width', 'DBF.' + name)
-      bytes.set(encoded, offset)
+      if (value == null) {
+        if (type === 'L') bytes[offset] = 63
+        if (type === 'N') bytes.fill(42, offset, offset + width)
+      } else {
+        const text =
+          typeof value === 'number' ? value.toFixed(decimals) :
+          typeof value === 'boolean' ? (value ? 'T' : 'F') : String(value)
+        // Numeric fields contain ASCII and are right-aligned in the space-filled record.
+        const start = type === 'N' ? offset + width - text.length : offset
+        if (start < offset || utf8.encodeInto(text, bytes.subarray(start, offset + width)).read !== text.length)
+          throw new GisError('field value exceeds width', 'DBF.' + name)
+      }
       offset += width
     }
   }

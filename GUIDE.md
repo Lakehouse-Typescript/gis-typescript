@@ -1,6 +1,6 @@
 # GIS measurements, spatial joins and vector files
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
 
 - [Install the CLI](#install-the-cli)
 - [Join points to areas](#join-points-to-areas)

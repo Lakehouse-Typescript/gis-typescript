@@ -372,3 +372,18 @@ test('Shapefile XYZ output records elevations and CRS alongside every supported 
   }
   assert.throws(() => g.writeShapefile(xy, { srsId: 999999 }), /definition/)
 })
+
+test('DBF measures UTF-8 bytes at the field limit and pads adjacent values', () => {
+  const name = '🚲'.repeat(63) + 'é'
+  const rows = [
+    { name, n: -12.25, ok: true },
+    { name: '猫', n: 1, ok: false },
+    { name: '', n: null, ok: null },
+  ]
+  const files = g.writeShapefile(g.featureCollection(rows.map((row) => g.feature(xy, row))))
+  assert.equal(files.dbf[48], 254)
+  assert.deepEqual(g.readShapefile(files).features.map((f) => f.properties), rows)
+  for (const suffix of ['a', '🌍']) {
+    assert.throws(() => g.writeShapefile(g.feature(xy, { name: name + suffix })), /DBF width/)
+  }
+})
