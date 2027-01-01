@@ -360,11 +360,11 @@ export interface Joined<L = Feature, R = Feature> {
   distance?: number
 }
 
-interface IndexedItem<R> {
+export interface IndexedItem<R> {
   readonly index: number
   readonly item: R
 }
-interface IndexedNeighbor<R> extends IndexedItem<R> {
+export interface IndexedNeighbor<R> extends IndexedItem<R> {
   readonly distance: number
 }
 
@@ -467,7 +467,7 @@ export function* joinRows<L extends Feature, R = Feature>(
   }
 }
 
-type StreamOptions = JoinOptions & { signal?: AbortSignal }
+export type StreamOptions = JoinOptions & { signal?: AbortSignal }
 type Accessor<L> = (row: L, index: number) => Geometry | null
 type Selector<L> =
   | { getGeometry: Accessor<L>; geometryColumn?: never }
