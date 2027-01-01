@@ -85,8 +85,8 @@ reads, pass the same `signal` to `streamGeoParquet` and `joinStream`.
 
 With the built-in `SpatialIndex`, `joinRows` and `joinStream` keep the ordered
 indices and distances for the current site. They copy each matching feature
-as you read its pair. If you stop after the first pair, the remaining matches
-need no feature copies.
+as you read its pair. If you stop after the first pair, the reader skips copying
+features for the remaining matches.
 
 All three join methods check options before reading the first site, even for
 an empty input. Use `k` only with `nearest`. Use `metric` and `maxDistance` only
@@ -180,7 +180,7 @@ const { data, srsId } = readGeoPackage('berlin.gpkg', 'landmarks')
 console.log(data.features.length, srsId) // 1 4326
 ```
 
-Use `streamGeoPackage` to read features in primary-key order without building a collection.
+Use `streamGeoPackage` to read features in primary-key order, one feature at a time.
 You can pass the iterator straight to `joinRows` or `joinStream`. Supply the layer name
 when the file contains several feature layers.
 
