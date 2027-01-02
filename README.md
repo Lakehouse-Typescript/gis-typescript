@@ -1,4 +1,4 @@
-# GIS TypeScript
+# GIS TypeScript - Spatial joins and measurements for GeoJSON and GeoPackage
 
 Find the nearest landmark, measure a route or check which survey area contains a point. Use GeoJSON objects and GeoPackage layers in Node.js or pass files and streams to the `gis-ts` CLI.
 
